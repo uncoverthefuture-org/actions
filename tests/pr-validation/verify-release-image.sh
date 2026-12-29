@@ -188,6 +188,10 @@ grep -A1 '^    - name: Run public HTTPS smoke check$' "$ssh_action" |
 
 export SMOKE_URL=https://api.example.test/status SMOKE_EXPECTED_STATUS=200 SMOKE_AUTH_HEADER=''
 bash -e "$fixture/smoke-inputs.sh"
+SMOKE_URL=https://api.example.test:8443/status bash -e "$fixture/smoke-inputs.sh"
+SMOKE_URL='https://[2001:db8::1]:8443/status' bash -e "$fixture/smoke-inputs.sh"
+reject env SMOKE_URL=https://: bash -e "$fixture/smoke-inputs.sh"
+reject env SMOKE_URL=https://api.example.test:65536/status bash -e "$fixture/smoke-inputs.sh"
 reject env SMOKE_URL=http://api.example.test/status bash -e "$fixture/smoke-inputs.sh"
 reject env SMOKE_URL=https://user:pass@api.example.test/status bash -e "$fixture/smoke-inputs.sh"
 reject env SMOKE_EXPECTED_STATUS=999 bash -e "$fixture/smoke-inputs.sh"

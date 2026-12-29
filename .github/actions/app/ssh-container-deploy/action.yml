@@ -617,9 +617,21 @@ runs: # Composite action implementation
         SMOKE_EXPECTED_STATUS: ${{ inputs.smoke_expected_status }}
         SMOKE_AUTH_HEADER: ${{ inputs.smoke_auth_header }}
       run: |
-        if [[ ! "$SMOKE_URL" =~ ^https://[^/?#@[:space:][:cntrl:]]+([/?][^[:space:][:cntrl:]]*)?$ ]]; then
-          echo '::error::smoke_url must be an HTTPS URL without embedded credentials' >&2
+        hostname='[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+        authority="($hostname(\.$hostname)*\.?|\[[0-9A-Fa-f:.]+\])"
+        url_pattern='^https://'"$authority"'(:[0-9]{1,5})?([/?][^#[:space:][:cntrl:]]*)?$'
+        if [[ ! "$SMOKE_URL" =~ $url_pattern || "$SMOKE_URL" == *'\'* ]]; then
+          echo '::error::smoke_url must be an HTTPS URL with a hostname and without embedded credentials or a fragment' >&2
           exit 1
+        fi
+        host_and_port="${SMOKE_URL#https://}"
+        host_and_port="${host_and_port%%[/?]*}"
+        if [[ "$host_and_port" =~ :([0-9]{1,5})$ ]]; then
+          port="${BASH_REMATCH[1]}"
+          if (( 10#$port < 1 || 10#$port > 65535 )); then
+            echo '::error::smoke_url contains an invalid port' >&2
+            exit 1
+          fi
         fi
         if [[ ! "$SMOKE_EXPECTED_STATUS" =~ ^[1-5][0-9]{2}$ ]]; then
           echo '::error::smoke_expected_status must be an HTTP status code from 100 to 599' >&2
