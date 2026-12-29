@@ -26,3 +26,5 @@ jobs:
         run: |
           echo "Running bash tests for PR validation..."
           ./tests/pr-validation/verify-action-files.sh
+          bash tests/pr-validation/verify-digest-deploy.sh
+          bash tests/pr-validation/verify-release-image.sh

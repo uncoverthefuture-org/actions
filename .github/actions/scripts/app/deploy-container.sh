@@ -58,6 +58,14 @@ IMAGE_REGISTRY=$(normalize_string "$IMAGE_REGISTRY_RAW" "image registry")
 IMAGE_NAME_RAW="${IMAGE_NAME:-}"
 IMAGE_NAME=$(normalize_string "$IMAGE_NAME_RAW" "image name")
 IMAGE_TAG="${IMAGE_TAG:-latest}"
+REQUESTED_IMAGE_DIGEST="${IMAGE_DIGEST:-}"
+readonly REQUESTED_IMAGE_DIGEST
+if [[ "${USE_COMPOSE:-false}" == true && -n "$REQUESTED_IMAGE_DIGEST" ]]; then
+  echo '::error::Image digest selection is only supported for single-container deployment' >&2
+  exit 1
+fi
+DEPLOY_IMAGE_REF=$(podman_deployment_image_ref "$IMAGE_REGISTRY" "$IMAGE_NAME" "$IMAGE_TAG" "$REQUESTED_IMAGE_DIGEST")
+readonly DEPLOY_IMAGE_REF
 
 # --- Application & environment metadata --------------------------------------------
 APP_SLUG_RAW="${APP_SLUG:-}"
@@ -116,7 +124,7 @@ echo "  • Env:        $ENV_NAME"
 if [[ "$USE_COMPOSE" == "true" ]]; then
   echo "  • Mode:       docker-compose"
 else
-  echo "  • Image:      ${IMAGE_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
+  echo "  • Image:      $DEPLOY_IMAGE_REF"
 fi
 
 # --- Compute names and paths --------------------------------------------------------
@@ -433,7 +441,7 @@ fi
 # --- Prepare run args ---------------------------------------------------------------
 # Compose the full image reference and allocate arrays that will accumulate
 # `podman run` arguments derived from Traefik, port publishing, DNS, etc.
-IMAGE_REF="${IMAGE_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
+IMAGE_REF="$DEPLOY_IMAGE_REF"
 PORT_ARGS=()
 LABEL_ARGS=()
 VOLUME_ARGS=()
@@ -586,6 +594,10 @@ fi
 
 # Compose mode was handled earlier and exited; this path is single-container only.
 podman_pull_image "$IMAGE_REF"
+if [[ -n "$REQUESTED_IMAGE_DIGEST" ]]; then
+  expected_image_id=$(podman image inspect --format '{{.Id}}' "$IMAGE_REF")
+  [[ "${expected_image_id#sha256:}" =~ ^[a-f0-9]{64}$ ]]
+fi
 
 # --- Stop/replace container ---------------------------------------------------------
 
@@ -647,9 +659,24 @@ fi
 # Assemble and execute podman run with a DEBUG preview via shared helper.
 # Pass array *names* so the helper can dereference them (example: PORT_ARGS →
 # publishes "-p 8080:3000" while an empty array stays omitted).
+previous_image_digest=$(podman_running_image_digest "$CONTAINER_NAME" || true)
 podman_run_with_preview "$CONTAINER_NAME" "$ENV_FILE" "$RESTART_POLICY" "$MEMORY_LIMIT" "$IMAGE_REF" "${EXTRA_RUN_ARGS:-}" "${DEBUG:-false}" \
   PORT_ARGS DNS_ARGS NETWORK_ARGS LABEL_ARGS VOLUME_ARGS
 echo "================================================================" >&2
+active_image_digest=$(podman_running_image_digest "$CONTAINER_NAME" || true)
+if [[ -n "$REQUESTED_IMAGE_DIGEST" ]]; then
+  active_image_id=$(podman container inspect --format '{{.Image}}' "$CONTAINER_NAME")
+  if [[ -z "$active_image_digest" || "${active_image_id#sha256:}" != "${expected_image_id#sha256:}" ]]; then
+    echo '::error::The running container did not match the pulled image' >&2
+    exit 1
+  fi
+fi
+if [[ -n "${UACTIONS_ROLLOUT_FILE:-}" ]]; then
+  {
+    printf 'active_image_digest=%s\n' "$active_image_digest"
+    printf 'previous_image_digest=%s\n' "$previous_image_digest"
+  } > "$UACTIONS_ROLLOUT_FILE"
+fi
 # --- Post status --------------------------------------------------------------------
 # Provide immediate feedback showing the container status table so operators can
 # verify the deployment succeeded without inspecting the remote host manually.

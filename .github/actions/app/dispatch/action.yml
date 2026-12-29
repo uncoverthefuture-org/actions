@@ -133,6 +133,9 @@ inputs:
   image_name:
     description: "Repository/name portion of the container image without tag (example: org/app)."
     required: false
+  image_digest:
+    description: 'Optional sha256 manifest digest for ssh-container-deploy.'
+    required: false
   image_tag:
     description: "Container image tag to deploy (example: v1.2.3)."
     required: false
@@ -275,6 +278,12 @@ inputs:
     default: 'true'
 
 outputs:
+  active_image_digest:
+    description: 'Image digest observed on the running SSH deployment.'
+    value: ${{ steps.ssh_deploy.outputs.active_image_digest }}
+  previous_image_digest:
+    description: 'Image digest observed on the previously running container, if present.'
+    value: ${{ steps.ssh_deploy.outputs.previous_image_digest }}
   version:
     description: 'Extracted semantic version returned by extract-version.'
     value: ${{ steps.extract-version.outputs.version }}
@@ -344,6 +353,7 @@ runs:
 
    
     - name: ssh-container-deploy
+      id: ssh_deploy
       if: ${{ inputs.subaction == 'ssh-container-deploy' }}
       uses: ./.github/actions/app/ssh-container-deploy
       with:
@@ -371,6 +381,7 @@ runs:
         registry_token: ${{ inputs.registry_token != '' && inputs.registry_token || fromJSON(steps.params.outputs.json).registry_token }}
         registry_login: ${{ inputs.registry_login != '' && inputs.registry_login || fromJSON(steps.params.outputs.json).registry_login }}
         image_name: ${{ inputs.image_name != '' && inputs.image_name || fromJSON(steps.params.outputs.json).image_name || steps.defaults.outputs.image_name }}
+        image_digest: ${{ inputs.image_digest != '' && inputs.image_digest || fromJSON(steps.params.outputs.json).image_digest }}
         image_tag: ${{ inputs.image_tag != '' && inputs.image_tag || fromJSON(steps.params.outputs.json).image_tag }}
         version: ${{ inputs.version != '' && inputs.version || fromJSON(steps.params.outputs.json).version }}
         use_compose: ${{ inputs.use_compose != '' && inputs.use_compose || fromJSON(steps.params.outputs.json).use_compose || 'false' }}

@@ -18,7 +18,9 @@ echo "================================================================"
 echo "Running deployment script..."
 echo "  Script: $APP_DIR/run-deployment.sh"
 echo "  App: ${APP_SLUG:-<unknown>}"
-if [ -n "${IMAGE_REGISTRY:-}" ] && [ -n "${IMAGE_NAME:-}" ] && [ -n "${IMAGE_TAG:-}" ]; then
+if [ -n "${IMAGE_DIGEST:-}" ]; then
+  echo "  Image: ${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_NAME}@${IMAGE_DIGEST}"
+elif [ -n "${IMAGE_REGISTRY:-}" ] && [ -n "${IMAGE_NAME:-}" ] && [ -n "${IMAGE_TAG:-}" ]; then
   echo "  Image: ${IMAGE_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
 fi
 echo "  Traefik: ${TRAEFIK_ENABLED:-false}"
