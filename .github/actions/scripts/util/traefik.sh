@@ -156,6 +156,9 @@ entryPoints:
     address: ":8082"
 
 providers:
+  file:
+    directory: "/etc/traefik/dynamic"
+    watch: true
   docker:
     endpoint: "unix:///var/run/docker.sock"
     exposedByDefault: false
@@ -328,7 +331,7 @@ ensure_traefik_systemd_user_service() {
 #   <router_name> <domain> <container_port> <enable_acme> \
 #   <domain_hosts> <domain_aliases> <include_www_alias> <network_name>
 #   [debug]
-#   Emits one --label per line that can be consumed via `mapfile -t`.
+#   Emits each Podman argument on its own line that can be consumed via `mapfile -t`.
 #   Example:
 #     mapfile -t LABELS < <(build_traefik_labels_fallback "$ROUTER" "$DOMAIN" 8080 true "" "alt.example.com" false "traefik-network" "${DEBUG:-false}")
 build_traefik_labels_fallback() {
@@ -409,30 +412,30 @@ build_traefik_labels_fallback() {
   printf -v router_service 'traefik.http.routers.%s.service=%s' "$router_name" "$router_name"
   printf -v service_port 'traefik.http.services.%s.loadbalancer.server.port=%s' "$router_name" "$container_port"
 
-  echo "--label $router_rule"
-  echo "--label $router_service"
+  printf '%s\n' --label "$router_rule"
+  printf '%s\n' --label "$router_service"
   if [[ "${enable_acme,,}" == "true" ]]; then
-    echo "--label traefik.http.routers.${router_name}.entrypoints=websecure"
-    echo "--label traefik.http.routers.${router_name}.tls=true"
-    echo "--label traefik.http.routers.${router_name}.tls.certresolver=letsencrypt"
+    printf '%s\n' --label "traefik.http.routers.${router_name}.entrypoints=websecure"
+    printf '%s\n' --label "traefik.http.routers.${router_name}.tls=true"
+    printf '%s\n' --label "traefik.http.routers.${router_name}.tls.certresolver=letsencrypt"
   else
-    echo "--label traefik.http.routers.${router_name}.entrypoints=web"
+    printf '%s\n' --label "traefik.http.routers.${router_name}.entrypoints=web"
   fi
-  echo "--label $service_port"
+  printf '%s\n' --label "$service_port"
   # traefik.docker.network is opt-in via TRAEFIK_DOCKER_NETWORK_LABEL=true.
   # Off by default because it breaks Podman's Docker socket emulation.
   # Enable only on native Docker with multi-network containers.
   if [[ "${TRAEFIK_DOCKER_NETWORK_LABEL:-false}" == "true" && -n "$network_name" ]]; then
-    echo "--label traefik.docker.network=${network_name}"
+    printf '%s\n' --label "traefik.docker.network=${network_name}"
   fi
 
   # Optional HTTP redirect when TLS enabled
   if [[ "${enable_acme,,}" == "true" ]]; then
     printf -v router_http_rule 'traefik.http.routers.%s-http.rule=%s' "$router_name" "$host_rule_expr"
-    echo "--label $router_http_rule"
-    echo "--label traefik.http.routers.${router_name}-http.entrypoints=web"
-    echo "--label traefik.http.routers.${router_name}-http.service=${router_name}"
-    echo "--label traefik.http.middlewares.${router_name}-https-redirect.redirectscheme.scheme=https"
-    echo "--label traefik.http.routers.${router_name}-http.middlewares=${router_name}-https-redirect"
+    printf '%s\n' --label "$router_http_rule"
+    printf '%s\n' --label "traefik.http.routers.${router_name}-http.entrypoints=web"
+    printf '%s\n' --label "traefik.http.routers.${router_name}-http.service=${router_name}"
+    printf '%s\n' --label "traefik.http.middlewares.${router_name}-https-redirect.redirectscheme.scheme=https"
+    printf '%s\n' --label "traefik.http.routers.${router_name}-http.middlewares=${router_name}-https-redirect"
   fi
 }

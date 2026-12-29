@@ -32,6 +32,11 @@ jobs:
       - name: Test release checkpoint
         run: ./tests/release-checkpoint/verify-release-checkpoint.sh
 
+      - name: Test managed release snapshots
+        run: |
+          bash tests/releases/verify-release-manager.sh
+          bash tests/releases/verify-transports.sh
+
   release-subactions:
     name: Release subaction compatibility
     runs-on: ubuntu-latest

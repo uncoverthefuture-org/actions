@@ -12,6 +12,38 @@ A lightweight, local container deployment system powered by Podman and Traefik. 
 - **Two Modes**: Local (Podman on localhost) or Remote (SSH to server)
 - **Lightweight** - Minimal resource usage, designed for local development and CI/CD
 
+## Deployment strategies
+
+The `ssh-container-deploy`, `doctl-container-deploy`, and
+`aws-ssm-container-deploy` actions support these `params_json` options:
+
+- `deployment_strategy: "recreate"` (default): replace the running container.
+  Add `release_snapshots: "true"` to preserve the image, environment file, and
+  launch settings for health-gated deployment and rollback.
+- `deployment_strategy: "blue-green"`: automatically enable snapshots, start a
+  candidate. Require both its container health check and a successful HTTP
+  response on `readiness_path` (default `/`) over the private network before
+  switching Traefik traffic. Verify the same path and release identity through
+  Traefik after the switch. Restore the previous route if verification fails and
+  keep the previous version running as standby.
+- `rollback_version: "v1.2.3"` or `"previous"`: restore a successfully activated
+  snapshot for the same server, deployment account, app, and environment.
+  Enable snapshots or select blue-green when requesting rollback. To roll back
+  a digest-pinned deployment by version, pass the release `version` with its
+  digest when deploying. Rollback uses the verified local archive rather than
+  looking up the version again in the registry.
+
+Managed releases require an image-defined `HEALTHCHECK`. Blue-green also requires
+Traefik on the shared Podman network with its dynamic file provider configured;
+existing proxies may need a maintenance update using the setup scripts first.
+Default persistence requires a systemd user manager; set `quadlet_enabled: "false"`
+for ephemeral deployments. Snapshots remain on the server; external volume data
+and database changes are not restored. Compose, rolling, and canary are unsupported.
+
+Run the [Podman and Traefik runtime check](tests/releases/verify-blue-green-runtime.sh)
+in a disposable Linux environment to verify digest pinning, candidate readiness,
+and rollback with the registry offline.
+
 ## Release version checkpoint
 
 Use `subaction: release-checkpoint` to resolve and validate a deployment version

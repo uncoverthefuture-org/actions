@@ -141,7 +141,7 @@ podman_build_dns_args() {
   else
     # Always use public DNS as safe fallback - never get stranded
     [[ "$debug" == "true" ]] && echo "🧭 DNS: using public resolvers (1.1.1.1, 8.8.8.8)" >&2
-    echo "--dns=1.1.1.1" "--dns=8.8.8.8"
+    printf '%s\n' --dns=1.1.1.1 --dns=8.8.8.8
   fi
 }
 
@@ -199,6 +199,13 @@ podman_run_with_preview() {
   cmd+=("--memory=$memory_limit" "--memory-swap=$memory_limit")
   cmd+=("${dns_args[@]}" "${network_args[@]}" "${volume_args[@]}" "${extra_args[@]}" "${label_args[@]}")
   cmd+=("$image_ref")
+
+  if [[ "${RELEASE_SNAPSHOTS:-false}" == true ]]; then
+    local release_root="${RELEASE_ROOT:?Managed releases require RELEASE_ROOT}"
+    source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../app" && pwd)/release-manager.sh"
+    release_deploy "$release_root" "$env_file" "${cmd[@]}"
+    return $?
+  fi
 
   # Preview
   echo "podman run command (preview):"

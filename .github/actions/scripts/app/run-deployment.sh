@@ -50,6 +50,21 @@ source "${SCRIPT_DIR}/../util/sudo.sh"
 # shellcheck source=../util/podman.sh
 source "${SCRIPT_DIR}/../util/podman.sh"
 
+if [[ -n "${ROLLBACK_VERSION:-}" ]]; then
+  [[ "${RELEASE_SNAPSHOTS:-false}" == true ]] || { echo '::error::Rollback requires release_snapshots=true' >&2; exit 1; }
+  [[ "${APP_SLUG:-}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ && "${ENV_NAME:-}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || exit 1
+  source "$SCRIPT_DIR/release-manager.sh"
+  release_base="${ENV_FILE_PATH_BASE:-$HOME/deployments}"
+  case "$release_base" in
+    "~/"*) release_base="$HOME/${release_base#\~/}" ;;
+    /home/runner/*) release_base="$HOME/${release_base#/home/runner/}" ;;
+  esac
+  release_rollback "${RELEASE_ROOT:-$release_base/${ENV_NAME}/${APP_SLUG}/managed}" "$ROLLBACK_VERSION"
+  exit $?
+fi
+
+# Snapshot operations handle credentials; do not trace configuration values.
+if [[ "${RELEASE_SNAPSHOTS:-false}" == true ]]; then export DEBUG=false; fi
 if [ "${DEBUG:-false}" = "true" ]; then set -x; fi
 
 # --- Resolve inputs -----------------------------------------------------------------
@@ -658,9 +673,9 @@ fi
 # Compute image ref for preservation during pruning
 IMAGE_REF_FOR_PRUNE="$DEPLOY_IMAGE_REF"
 
-if [ "${USE_COMPOSE:-false}" = "true" ]; then
+if [[ "${USE_COMPOSE:-false}" == true ]]; then
   echo "::notice::Compose mode: skipping Podman prune so compose services and images are left untouched." >&2
-elif [ "$PODMAN_PRUNE_ENABLED" = "true" ]; then
+elif [[ "$PODMAN_PRUNE_ENABLED" == true && "${RELEASE_SNAPSHOTS:-false}" != true ]]; then
   if [ -f "$HOME/uactions/scripts/infra/prune-podman-storage.sh" ]; then
     echo "================================================================"
     echo "🧹 Running Podman storage cleanup"

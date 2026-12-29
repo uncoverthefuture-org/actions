@@ -49,6 +49,18 @@ source "${SCRIPT_DIR}/../util/traefik.sh"
 # shellcheck source=../util/podman.sh
 source "${SCRIPT_DIR}/../util/podman.sh"
 
+# Reject unsupported modes
+# before modifying containers or persistent services.
+if [[ "${RELEASE_SNAPSHOTS:-false}" == true ]]; then
+  case "${DEPLOYMENT_STRATEGY:-recreate}" in
+    recreate) ;;
+    blue-green) [[ "${TRAEFIK_ENABLED:-false}" == true ]] || { echo '::error::blue-green requires Traefik'; exit 1; } ;;
+    *) echo '::error::Unsupported deployment strategy'; exit 1;;
+  esac
+  [[ "${USE_COMPOSE:-false}" != true ]] || { echo '::error::Managed releases do not support Compose yet' >&2; exit 1; }
+  export RELEASE_ROOT="${RELEASE_ROOT:-${HOME}/deployments/${ENV_NAME}/${APP_SLUG}/managed}"
+fi
+
 # --- Resolve inputs -----------------------------------------------------------------
 SUDO_STATUS="${SUDO_STATUS:-available}"
 
@@ -58,6 +70,8 @@ IMAGE_REGISTRY=$(normalize_string "$IMAGE_REGISTRY_RAW" "image registry")
 IMAGE_NAME_RAW="${IMAGE_NAME:-}"
 IMAGE_NAME=$(normalize_string "$IMAGE_NAME_RAW" "image name")
 IMAGE_TAG="${IMAGE_TAG:-latest}"
+DEPLOY_VERSION="$IMAGE_TAG"
+readonly DEPLOY_VERSION
 REQUESTED_IMAGE_DIGEST="${IMAGE_DIGEST:-}"
 readonly REQUESTED_IMAGE_DIGEST
 if [[ "${USE_COMPOSE:-false}" == true && -n "$REQUESTED_IMAGE_DIGEST" ]]; then
@@ -544,7 +558,11 @@ fi
 # DEPLOY_DIR_HOST_PATH or set DEPLOY_DIR_VOLUME_ENABLED=false to skip.
 if [[ "${DEPLOY_DIR_VOLUME_ENABLED,,}" == "true" ]]; then
   DEPLOY_DIR_SOURCE="$DEPLOY_DIR_HOST_PATH"
-  if [[ -z "$DEPLOY_DIR_SOURCE" ]]; then
+  if [[ -z "$DEPLOY_DIR_SOURCE" && "${RELEASE_SNAPSHOTS:-false}" == true ]]; then
+    # Keep release secrets and image archives out of application data mounts.
+    DEPLOY_DIR_SOURCE="${REMOTE_DEPLOYMENT_DIR:-$ENV_DIR}/data"
+    mkdir -p "$DEPLOY_DIR_SOURCE"
+  elif [[ -z "$DEPLOY_DIR_SOURCE" ]]; then
     DEPLOY_DIR_SOURCE="${REMOTE_DEPLOYMENT_DIR:-${ENV_DIR}}"
   elif [[ "$DEPLOY_DIR_SOURCE" != /* ]]; then
     DEPLOY_DIR_SOURCE="${REMOTE_DEPLOYMENT_DIR:-${ENV_DIR}}/${DEPLOY_DIR_SOURCE}"
@@ -594,7 +612,7 @@ fi
 
 # Compose mode was handled earlier and exited; this path is single-container only.
 podman_pull_image "$IMAGE_REF"
-if [[ -n "$REQUESTED_IMAGE_DIGEST" ]]; then
+if [[ -n "$REQUESTED_IMAGE_DIGEST" && "${RELEASE_SNAPSHOTS:-false}" != true ]]; then
   expected_image_id=$(podman image inspect --format '{{.Id}}' "$IMAGE_REF")
   [[ "${expected_image_id#sha256:}" =~ ^[a-f0-9]{64}$ ]]
 fi
@@ -659,6 +677,12 @@ fi
 # Assemble and execute podman run with a DEBUG preview via shared helper.
 # Pass array *names* so the helper can dereference them (example: PORT_ARGS →
 # publishes "-p 8080:3000" while an empty array stays omitted).
+if [[ "${RELEASE_SNAPSHOTS:-false}" == true ]]; then
+  MANAGED_RELEASE_TAG="$DEPLOY_VERSION" podman_run_with_preview "$CONTAINER_NAME" "$ENV_FILE" "$RESTART_POLICY" "$MEMORY_LIMIT" "$IMAGE_REF" "${EXTRA_RUN_ARGS:-}" "${DEBUG:-false}" \
+    PORT_ARGS DNS_ARGS NETWORK_ARGS LABEL_ARGS VOLUME_ARGS
+  exit 0
+fi
+
 previous_image_digest=$(podman_running_image_digest "$CONTAINER_NAME" || true)
 podman_run_with_preview "$CONTAINER_NAME" "$ENV_FILE" "$RESTART_POLICY" "$MEMORY_LIMIT" "$IMAGE_REF" "${EXTRA_RUN_ARGS:-}" "${DEBUG:-false}" \
   PORT_ARGS DNS_ARGS NETWORK_ARGS LABEL_ARGS VOLUME_ARGS
