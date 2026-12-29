@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.10.0](https://github.com/uncoverthefuture-org/actions/compare/v1.9.2...v1.10.0) (2026-12-29)
+
+
+### Features
+
+* add managed deployment strategies and rollback ([48ba5c8](https://github.com/uncoverthefuture-org/actions/commit/48ba5c8de334db2ea158ff230223e2cdf4a0760b))
+* add release checkpoint alongside extract-version ([975e8e3](https://github.com/uncoverthefuture-org/actions/commit/975e8e3b6d811edec4f3267c3e6f975b245e1bea))
+* deploy release images by digest ([3945a57](https://github.com/uncoverthefuture-org/actions/commit/3945a57d84003b50c1d1e6c5015178074fa39a3c))
+
+
+### Bug Fixes
+
+* preserve Quadlet Traefik rules during restart and redeploy ([fc4daee](https://github.com/uncoverthefuture-org/actions/commit/fc4daee87278f1db02dbd954c6ea5a85fbdbc894))
+
 ## [1.9.2](https://github.com/uncoverthefuture-org/actions/compare/v1.9.1...v1.9.2) (2026-10-26)
 
 
