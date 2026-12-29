@@ -5,6 +5,27 @@
 
 # Requires: validate_port_number, port_in_use, find_available_port
 
+# Resolve the same registry reference for pull, run, persistence, and pruning.
+podman_deployment_image_ref() {
+  local registry="$1" image="$2" tag="$3" digest="${4:-}"
+  if [[ -n "$digest" ]]; then
+    if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+      echo '::error::Invalid deployment image digest' >&2
+      return 1
+    fi
+    printf '%s/%s@%s\n' "$registry" "$image" "$digest"
+  else
+    printf '%s/%s:%s\n' "$registry" "$image" "$tag"
+  fi
+}
+
+podman_running_image_digest() {
+  local state
+  state=$(podman container inspect --format '{{.State.Running}} {{.ImageDigest}}' "$1" 2>/dev/null) || return 1
+  [[ "$state" =~ ^true[[:space:]](sha256:[a-f0-9]{64})$ ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
 # Resolve container port from input, Traefik label, or env fallback.
 # Resolution order:
 #   1. CONTAINER_PORT_IN (explicit workflow input) — always wins

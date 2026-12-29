@@ -16,7 +16,8 @@ A lightweight, local container deployment system powered by Podman and Traefik. 
 
 Use `subaction: release-checkpoint` to resolve and validate a deployment version
 from an explicit input, published release, tag push, or merged release PR.
-It replaces `extract-version` and rejects unrelated or ambiguous PR context.
+It rejects unrelated or ambiguous PR context. Existing workflows can keep using
+`extract-version` with its original behavior.
 Configure `prod_branch` when releases target a branch other than
 main or master.
 

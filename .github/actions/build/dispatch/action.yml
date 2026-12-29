@@ -60,6 +60,8 @@ inputs:
   secrets_json:
     description: "JSON string containing secrets. Passed to global env helper."
     required: false
+  source_ref:
+    required: false
   version:
     description: "Explicit version/tag to publish (overrides image_tag). Example: v1.2.3"
     required: false
@@ -74,6 +76,15 @@ outputs:
   image_tag:
     description: 'Image tag produced by build step'
     value: ${{ steps.call.outputs.image_tag }}
+  image_digest:
+    description: 'Registry manifest digest returned by Buildx.'
+    value: ${{ steps.call.outputs.image_digest }}
+  image_ref:
+    description: 'Fully qualified registry image reference pinned by digest.'
+    value: ${{ steps.call.outputs.image_ref }}
+  source_revision:
+    description: 'Full commit SHA of the checked-out source.'
+    value: ${{ steps.call.outputs.source_revision }}
   deploy_enabled:
     description: 'Whether deployment is enabled'
     value: ${{ steps.call.outputs.deploy_enabled }}
@@ -123,5 +134,6 @@ runs:
         env_key: ${{ steps.environment.outputs.env_key }}
         deploy_enabled: ${{ steps.environment.outputs.deploy_enabled }}
         image_tag: ${{ steps.environment.outputs.image_tag }}
+        source_ref: ${{ inputs.source_ref != '' && inputs.source_ref || fromJSON(steps.pjson.outputs.json).source_ref }}
         version: ${{ inputs.version != '' && inputs.version || fromJSON(steps.pjson.outputs.json).version }}
         secrets_json: ${{ inputs.secrets_json }}

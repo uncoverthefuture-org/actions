@@ -53,6 +53,9 @@ inputs:
   image_tag:
     description: 'Override image tag to publish. Usually auto-generated from commit SHA'
     required: false
+  source_ref:
+    description: 'Git branch, tag, or commit to check out for the build.'
+    required: false
   version:
     description: 'Explicit version/tag to publish (overrides image_tag). Example: v1.2.3'
     required: false
@@ -72,7 +75,16 @@ outputs:
     value: ${{ inputs.env_key }}
   image_tag:
     description: 'Docker image tag that was pushed'
-    value: ${{ inputs.image_tag }}
+    value: ${{ inputs.version != '' && inputs.version || inputs.image_tag }}
+  image_digest:
+    description: 'Registry manifest digest returned by Buildx.'
+    value: ${{ steps.release.outputs.digest || steps.build.outputs.digest }}
+  image_ref:
+    description: 'Fully qualified registry image reference pinned by digest.'
+    value: ${{ steps.release.outputs.image_ref || steps.published.outputs.image_ref }}
+  source_revision:
+    description: 'Full commit SHA of the checked-out source.'
+    value: ${{ steps.source.outputs.revision }}
   deploy_enabled:
     description: 'Whether deployment is enabled (true/false)'
     value: ${{ inputs.deploy_enabled }}
@@ -83,6 +95,31 @@ outputs:
 runs:
   using: 'composite'
   steps:
+    - name: Resolve release image record
+      id: release
+      if: vars.UNCOVER_RELEASE_IMAGES == 'true' && inputs.version != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+        IMAGE: ${{ inputs.registry }}/${{ inputs.image_name || github.repository }}
+      run: |
+        # Preserve the action helper across the nested checkout.
+        helper=$(mktemp "$RUNNER_TEMP/uncover-release-image.XXXXXXXX")
+        echo "helper=$helper" >> "$GITHUB_OUTPUT"
+        cp "$GITHUB_ACTION_PATH/../../scripts/util/release-image.sh" "$helper"
+        record=$(bash "$helper" inspect "$VERSION" "$IMAGE")
+        revision=$(jq -er .source_revision <<< "$record")
+        digest=$(jq -r .digest <<< "$record")
+        {
+          echo "revision=$revision"
+          echo "digest=$digest"
+          if [[ -n "$digest" ]]; then
+            image=$(jq -er .image <<< "$record")
+            echo "image_ref=$image@$digest"
+          fi
+        } >> "$GITHUB_OUTPUT"
+
     # ========================================================================
     # STEP 1: Checkout repository code
     # ========================================================================
@@ -91,6 +128,21 @@ runs:
     # ========================================================================
     - name: Checkout code
       uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.source_ref || steps.release.outputs.revision }}
+
+    - name: Record checked-out source
+      id: source
+      shell: bash
+      env:
+        RELEASE_REVISION: ${{ steps.release.outputs.revision }}
+      run: |
+        revision=$(git rev-parse HEAD)
+        if [[ -n "$RELEASE_REVISION" && "$revision" != "$RELEASE_REVISION" ]]; then
+          echo '::error::Checked-out source does not match the release tag'
+          exit 1
+        fi
+        echo "revision=$revision" >> "$GITHUB_OUTPUT"
 
     # ========================================================================
     # STEP 2: Authenticate with Docker registry
@@ -108,6 +160,7 @@ runs:
     # - github.token: Default GitHub token (always available)
     # ========================================================================
     - name: Log in to registry
+      if: steps.release.outputs.digest == ''
       uses: docker/login-action@v3
       with:
         registry: ${{ inputs.registry }}
@@ -130,16 +183,20 @@ runs:
     # - inputs.image_tag: Custom tag (usually auto-generated)
     # ========================================================================
     - name: Extract Docker metadata
+      if: steps.release.outputs.digest == ''
       id: meta
       uses: docker/metadata-action@v5
       with:
         images: ${{ inputs.registry }}/${{ inputs.image_name != '' && inputs.image_name || github.repository }}
+        labels: |
+          org.opencontainers.image.revision=${{ steps.source.outputs.revision }}
         tags: |
           type=raw,value=${{ inputs.version }},enable=${{ inputs.version != '' }}
           type=raw,value=latest,enable=${{ inputs.version != '' }}
           type=raw,value=${{ inputs.image_tag }},enable=${{ inputs.image_tag != '' }}
 
     - name: Set up Docker Buildx
+      if: steps.release.outputs.digest == ''
       uses: docker/setup-buildx-action@v3
     
     # ========================================================================
@@ -165,6 +222,7 @@ runs:
     # an empty env_file output and the build continues without secrets.
     # ========================================================================
     - name: Prepare app env for build
+      if: steps.release.outputs.digest == ''
       id: prep_env
       uses: ./.github/actions/common/prepare-app-env
       with:
@@ -213,6 +271,8 @@ runs:
     # REFERENCE: See docs/VARIABLES_REFERENCE.md for all parameters
     # ========================================================================
     - name: Build and push
+      if: steps.release.outputs.digest == ''
+      id: build
       uses: docker/build-push-action@v6
       with:
         context: .
@@ -222,3 +282,37 @@ runs:
         secret-files: ${{ steps.secrets_spec.outputs.spec }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
+
+    - name: Report published image
+      if: steps.release.outputs.digest == ''
+      id: published
+      shell: bash
+      env:
+        TAGS: ${{ steps.meta.outputs.tags }}
+        DIGEST: ${{ steps.build.outputs.digest }}
+      run: |
+        IFS= read -r tag <<< "$TAGS"
+        if [[ -z "$tag" || ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          echo '::error::Buildx did not return a published image digest'
+          exit 1
+        fi
+        echo "image_ref=${tag%:*}@$DIGEST" >> "$GITHUB_OUTPUT"
+
+    - name: Save published digest on the release
+      if: steps.release.outputs.revision != '' && steps.release.outputs.digest == ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+        IMAGE: ${{ inputs.registry }}/${{ inputs.image_name || github.repository }}
+        REVISION: ${{ steps.source.outputs.revision }}
+        DIGEST: ${{ steps.build.outputs.digest }}
+        RELEASE_HELPER: ${{ steps.release.outputs.helper }}
+      run: bash "$RELEASE_HELPER" save "$VERSION" "$IMAGE" "$REVISION" "$DIGEST"
+
+    - name: Clean up release helper
+      if: always() && steps.release.outputs.helper != ''
+      shell: bash
+      env:
+        RELEASE_HELPER: ${{ steps.release.outputs.helper }}
+      run: rm -f -- "$RELEASE_HELPER"

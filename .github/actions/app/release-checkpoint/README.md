@@ -61,6 +61,10 @@ Keep the job guard for merged release PRs so ordinary merges do not invoke relea
 
 `prod_branch` configures release PR validation in this checkpoint. It does not change build or deployment environment detection. Pass the resulting `version` output to downstream jobs, and set `env_name: production` on the deployment action when an explicit environment is needed.
 
-## Migration
+## Compatibility
 
-Replace `subaction: extract-version` with `subaction: release-checkpoint`. The `version` output name stays the same. Resolution now rejects ambiguous contexts and verifies tags for PR-derived versions by default.
+Existing workflows can keep using `subaction: extract-version` or the direct
+extract-version action path. To opt in to exact event and remote tag
+verification, switch to `subaction: release-checkpoint`. Both actions expose
+the same `version` output. Before switching, update any workflow that relies on
+the legacy branch fallback, development skip, or PR resolution before tagging.
