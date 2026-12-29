@@ -684,6 +684,15 @@ if [[ "${RELEASE_SNAPSHOTS:-false}" == true ]]; then
 fi
 
 previous_image_digest=$(podman_running_image_digest "$CONTAINER_NAME" || true)
+
+# Stop systemd ownership after the pull succeeds, before replacing its
+# container. An explicit stop also cancels a pending Restart=always job.
+quadlet_unit="$APP_SLUG-$ENV_NAME"
+if [[ -f "$HOME/.config/containers/systemd/$quadlet_unit.container" ]] &&
+  quadlet_load_state=$(systemctl --user show --property=LoadState --value "$quadlet_unit.service" 2>/dev/null) &&
+  [[ "$quadlet_load_state" == loaded ]]; then
+  systemctl --user stop "$quadlet_unit.service"
+fi
 podman_run_with_preview "$CONTAINER_NAME" "$ENV_FILE" "$RESTART_POLICY" "$MEMORY_LIMIT" "$IMAGE_REF" "${EXTRA_RUN_ARGS:-}" "${DEBUG:-false}" \
   PORT_ARGS DNS_ARGS NETWORK_ARGS LABEL_ARGS VOLUME_ARGS
 echo "================================================================" >&2
