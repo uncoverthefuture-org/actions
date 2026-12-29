@@ -586,15 +586,16 @@ runs: # Composite action implementation
         fi
         if [[ -n "$DOMAIN" ]]; then
           label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
-          if [[ ${#DOMAIN} -gt 254 || ! "$DOMAIN" =~ ^$label(\.$label)*\.?$ ]]; then
+          hostname="${DOMAIN%.}"
+          if [[ ${#hostname} -gt 253 || ! "$hostname" =~ ^$label(\.$label)*$ ]]; then
             echo '::error::domain must be a hostname' >&2
             exit 1
           fi
         fi
         if [[ -n "$CONTAINER_PORT" ]]; then
           source "$GITHUB_ACTION_PATH/../../scripts/util/ports.sh"
-          if [[ ! "$CONTAINER_PORT" =~ ^0*[0-9]{1,5}$ ]] || ! validate_port_number "$CONTAINER_PORT"; then
-            echo '::error::container_port must be an integer between 1 and 65535' >&2
+          if [[ ! "$CONTAINER_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || ! validate_port_number "$CONTAINER_PORT"; then
+            echo '::error::container_port must be a decimal integer between 1 and 65535 without leading zeros' >&2
             exit 1
           fi
         fi

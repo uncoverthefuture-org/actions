@@ -143,3 +143,63 @@ jobs:
           v1.2.3 ghcr.io/team/sample
           EXPECTED
           diff -u "$RUNNER_TEMP/expected-release-requests" "$RUNNER_TEMP/release-requests"
+
+      - name: Mock SSH probe for the public deployment action
+        run: |
+          cat > .github/actions/common/ssh-probe/action.yml <<'ACTION'
+          name: Mock SSH probe
+          description: Mark when a deployment reaches SSH.
+          runs:
+            using: composite
+            steps:
+              - shell: bash
+                run: |
+                  touch "$RUNNER_TEMP/ssh-probe-called"
+                  exit 1
+          ACTION
+
+      - name: Require an image digest through the public action
+        id: require_digest
+        continue-on-error: true
+        uses: ./uncover-action
+        with:
+          subaction: ssh-container-deploy
+          params_json: '{"require_image_digest":true,"ssh_host":"example.invalid","ssh_key":"fixture"}'
+
+      - name: Require runtime config through the public action
+        id: require_config
+        continue-on-error: true
+        uses: ./uncover-action
+        with:
+          subaction: ssh-container-deploy
+          params_json: '{"require_runtime_config":true,"ssh_host":"example.invalid","ssh_key":"fixture"}'
+
+      - name: Validate network inputs through the public action
+        id: validate_network
+        continue-on-error: true
+        uses: ./uncover-action
+        with:
+          subaction: ssh-container-deploy
+          params_json: '{"validate_network_inputs":true,"container_port":65536,"ssh_host":"example.invalid","ssh_key":"fixture"}'
+
+      - name: Verify opted-in guards stop deployment before SSH
+        env:
+          DIGEST_OUTCOME: ${{ steps.require_digest.outcome }}
+          CONFIG_OUTCOME: ${{ steps.require_config.outcome }}
+          NETWORK_OUTCOME: ${{ steps.validate_network.outcome }}
+        run: |
+          test "$DIGEST_OUTCOME" = failure
+          test "$CONFIG_OUTCOME" = failure
+          test "$NETWORK_OUTCOME" = failure
+          test ! -e "$RUNNER_TEMP/ssh-probe-called"
+
+      - name: Allow legacy parameters to reach SSH
+        id: legacy_deploy
+        continue-on-error: true
+        uses: ./uncover-action
+        with:
+          subaction: ssh-container-deploy
+          params_json: '{"container_port":65536,"ssh_host":"example.invalid","ssh_key":"fixture"}'
+
+      - name: Verify omitted flags preserve the deployment path
+        run: test -f "$RUNNER_TEMP/ssh-probe-called"

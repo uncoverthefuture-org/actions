@@ -149,7 +149,8 @@ Set `require_runtime_config: true` to require runtime environment content from
 default when the application can reuse a configuration already on the host.
 
 Set `validate_network_inputs: true` to check an explicit `domain` or
-`container_port` before SSH.
+`container_port` before SSH. Use a decimal port from 1 to 65535 without leading
+zeros.
 
 All three inputs default to `false`. Snapshot rollbacks use the saved image and
 runtime configuration.

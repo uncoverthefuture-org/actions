@@ -138,7 +138,9 @@ grep -q 'No runtime configuration was supplied' "$fixture/rejected.log"
 reject env VALIDATE_NETWORK_INPUTS=true DOMAIN=https://api.example.com bash -e -o pipefail "$fixture/rollout-config.sh"
 grep -q 'domain must be a hostname' "$fixture/rejected.log"
 reject env VALIDATE_NETWORK_INPUTS=true GITHUB_ACTION_PATH="$(dirname "$ssh_action")" CONTAINER_PORT=65536 bash -e -o pipefail "$fixture/rollout-config.sh"
-grep -q 'container_port must be an integer' "$fixture/rejected.log"
+grep -q 'container_port must be a decimal integer' "$fixture/rejected.log"
+reject env VALIDATE_NETWORK_INPUTS=true GITHUB_ACTION_PATH="$(dirname "$ssh_action")" CONTAINER_PORT=0100000 bash -e -o pipefail "$fixture/rollout-config.sh"
+grep -q 'container_port must be a decimal integer' "$fixture/rejected.log"
 
 build_mode() {
   : > "$GITHUB_OUTPUT"
