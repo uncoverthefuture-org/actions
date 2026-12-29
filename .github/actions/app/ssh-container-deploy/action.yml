@@ -486,7 +486,7 @@ runs: # Composite action implementation
         IMAGE_DIGEST: ${{ inputs.image_digest }}
         USE_COMPOSE: ${{ inputs.use_compose }}
         RELEASE_IMAGE: ${{ inputs.release_image }}
-        LEGACY_RELEASE_IMAGES: ${{ vars.UNCOVER_RELEASE_IMAGES }}
+        LEGACY_RELEASE_IMAGES: ${{ env.UNCOVER_RELEASE_IMAGES }}
         ROLLBACK_VERSION: ${{ inputs.rollback_version }}
         VERSION: ${{ inputs.version }}
         IMAGE: ${{ inputs.registry }}/${{ inputs.image_name || steps.dfl.outputs.image_name }}

@@ -70,6 +70,14 @@ A retry reuses a matching existing release record before building. Uncover
 keeps separate records for each registry and image path and refuses to
 overwrite an existing record with a different digest.
 
-Omitting `release_image` keeps the repository variable
-`UNCOVER_RELEASE_IMAGES` in effect for versioned builds. Set
+When `release_image` is omitted, the action reads the workflow environment
+variable `UNCOVER_RELEASE_IMAGES`. To reuse an existing repository variable,
+map it into the calling job or step:
+
+```yaml
+env:
+  UNCOVER_RELEASE_IMAGES: ${{ vars.UNCOVER_RELEASE_IMAGES }}
+```
+
+This enables release digest handling for versioned builds. Set
 `release_image: false` to disable recording for a particular build.

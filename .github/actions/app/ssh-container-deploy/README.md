@@ -107,8 +107,16 @@ Release digest lookup applies to single-container SSH deployment. If you
 also pass `image_digest` with `release_image: true`, it must match the saved
 digest. Snapshot rollbacks restore the selected snapshot.
 
-Omitting `release_image` keeps the repository variable
-`UNCOVER_RELEASE_IMAGES` in effect and preserves precedence for an explicit
+When `release_image` is omitted, the action reads the workflow environment
+variable `UNCOVER_RELEASE_IMAGES`. To reuse an existing repository variable,
+map it into the calling job or step:
+
+```yaml
+env:
+  UNCOVER_RELEASE_IMAGES: ${{ vars.UNCOVER_RELEASE_IMAGES }}
+```
+
+This enables release digest handling and preserves precedence for an explicit
 `image_digest`. Set `release_image: false` to disable release lookup for a
 particular deployment.
 

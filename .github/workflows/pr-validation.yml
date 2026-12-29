@@ -118,11 +118,28 @@ jobs:
           subaction: ssh-container-deploy
           params_json: '{"release_image":true,"version":"v1.2.3","registry":"registry.example:5000","image_name":"team/sample","ssh_host":"example.invalid","ssh_key":"fixture"}'
 
+      - name: Route legacy release mode through the workflow environment
+        id: legacy_release_build
+        continue-on-error: true
+        uses: ./uncover-action
+        env:
+          UNCOVER_RELEASE_IMAGES: 'true'
+        with:
+          subaction: build-and-push
+          params_json: '{"version":"v1.2.3","image_name":"team/sample"}'
+
       - name: Verify release lookup ran with the requested registry
         env:
           BUILD_OUTCOME: ${{ steps.release_build.outcome }}
           DEPLOY_OUTCOME: ${{ steps.release_deploy.outcome }}
+          LEGACY_OUTCOME: ${{ steps.legacy_release_build.outcome }}
         run: |
           test "$BUILD_OUTCOME" = failure
           test "$DEPLOY_OUTCOME" = failure
-          test "$(cat "$RUNNER_TEMP/release-requests")" = "$(printf '%s\n' 'v1.2.3 registry.example:5000/team/sample' 'v1.2.3 registry.example:5000/team/sample')"
+          test "$LEGACY_OUTCOME" = failure
+          cat > "$RUNNER_TEMP/expected-release-requests" <<'EXPECTED'
+          v1.2.3 registry.example:5000/team/sample
+          v1.2.3 registry.example:5000/team/sample
+          v1.2.3 ghcr.io/team/sample
+          EXPECTED
+          diff -u "$RUNNER_TEMP/expected-release-requests" "$RUNNER_TEMP/release-requests"

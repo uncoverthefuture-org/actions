@@ -104,7 +104,7 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         RELEASE_IMAGE: ${{ inputs.release_image }}
-        LEGACY_RELEASE_IMAGES: ${{ vars.UNCOVER_RELEASE_IMAGES }}
+        LEGACY_RELEASE_IMAGES: ${{ env.UNCOVER_RELEASE_IMAGES }}
         VERSION: ${{ inputs.version }}
         IMAGE: ${{ inputs.registry }}/${{ inputs.image_name || github.repository }}
       run: |
