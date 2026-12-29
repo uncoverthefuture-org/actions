@@ -154,3 +154,29 @@ zeros.
 
 All three inputs default to `false`. Snapshot rollbacks use the saved image and
 runtime configuration.
+
+### Check a public HTTPS endpoint after rollout
+
+Set `smoke_url` in `params_json` to send a GET from the GitHub Actions runner
+after a successful rollout or snapshot restore. The action skips the request
+when the deployment is superseded. An unmatched status or a request failure
+fails the workflow, and the rollout remains active. Blue-green readiness
+continues to govern the traffic switch.
+
+```yaml
+- uses: uncoverthefuture-org/actions@v1
+  with:
+    subaction: ssh-container-deploy
+    smoke_auth_header: ${{ format('Authorization: Bearer {0}', secrets.SMOKE_BEARER_TOKEN) }}
+    params_json: |
+      {
+        "smoke_url": "https://api.example.com/api/status",
+        "smoke_expected_status": 200
+      }
+```
+
+Add your normal deployment parameters to the same `params_json` object.
+The expected status defaults to `200`. Omit `smoke_auth_header` for a public
+endpoint that requires no credentials. Supply credentials through the dedicated
+input and keep them out of the URL and `params_json`. The request has a
+15-second timeout and checks the response directly without following redirects.

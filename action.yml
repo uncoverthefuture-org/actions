@@ -148,6 +148,9 @@ inputs:
       Example: { "ssh_host": "example.com", "ssh_key": "...", "env_name": "production" }
       See the specific action's README for its parameters.
     required: false
+  smoke_auth_header:
+    description: 'Optional secret HTTP header for the SSH deployment smoke check.'
+    required: false
   secrets_json:
     description: |
       JSON string containing secrets (e.g., toJSON(secrets)).
@@ -284,6 +287,7 @@ runs:
         subaction: ${{ inputs.subaction }}
         params_json: ${{ inputs.params_json }}
         secrets_json: ${{ inputs.secrets_json }}
+        smoke_auth_header: ${{ inputs.smoke_auth_header }}
 
     - name: Version dispatch
       id: vdisp
