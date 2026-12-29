@@ -105,7 +105,7 @@ if [[ ! -d /run/systemd/system ]]; then
     while true; do
       while IFS= read -r name; do
         [[ "$name" == "$runtime_prefix-app-"* ]] || continue
-        podman healthcheck run "$name" >/dev/null 2>&1 || true
+        podman healthcheck run "$name" </dev/null >/dev/null 2>&1 || true
       done < <(podman ps --format '{{.Names}}')
       sleep 1
     done
