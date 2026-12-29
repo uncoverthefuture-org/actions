@@ -56,6 +56,9 @@ inputs:
   source_ref:
     description: 'Git branch, tag, or commit to check out for the build.'
     required: false
+  release_image:
+    description: 'Save the digest on the published GitHub release. When omitted, use UNCOVER_RELEASE_IMAGES.'
+    required: false
   version:
     description: 'Explicit version/tag to publish (overrides image_tag). Example: v1.2.3'
     required: false
@@ -97,13 +100,25 @@ runs:
   steps:
     - name: Resolve release image record
       id: release
-      if: vars.UNCOVER_RELEASE_IMAGES == 'true' && inputs.version != ''
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        RELEASE_IMAGE: ${{ inputs.release_image }}
+        LEGACY_RELEASE_IMAGES: ${{ env.UNCOVER_RELEASE_IMAGES }}
         VERSION: ${{ inputs.version }}
         IMAGE: ${{ inputs.registry }}/${{ inputs.image_name || github.repository }}
       run: |
+        case "$RELEASE_IMAGE" in
+          true)
+            if [[ -z "$VERSION" ]]; then
+              echo '::error::release_image=true requires a published release version' >&2
+              exit 1
+            fi
+            ;;
+          false) exit 0 ;;
+          '') [[ "$LEGACY_RELEASE_IMAGES" == true && -n "$VERSION" ]] || exit 0 ;;
+          *) echo '::error::release_image must be true or false' >&2; exit 1 ;;
+        esac
         # Preserve the action helper across the nested checkout.
         helper=$(mktemp "$RUNNER_TEMP/uncover-release-image.XXXXXXXX")
         echo "helper=$helper" >> "$GITHUB_OUTPUT"

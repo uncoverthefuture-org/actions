@@ -35,6 +35,7 @@ jobs:
 | `registry` | Docker registry hostname | No | `ghcr.io` |
 | `image_name` | Image name (`org/repo`). Defaults to current repo. | No | |
 | `version` | Explicit version/tag to publish (overrides `image_tag`) | No | |
+| `release_image` | Save or reuse the digest record on the GitHub release for `version`. | No | Uses `UNCOVER_RELEASE_IMAGES` when omitted. |
 | `image_tag` | Tag to publish (e.g. SHA or branch name). Used if `version` unset. | No | |
 | `source_ref` | Git branch, tag, or commit to check out. Defaults to the workflow checkout. | No | |
 | `github_token` | Token for registry auth. | No | `github.token` |
@@ -57,8 +58,8 @@ the deployment action after approval.
 
 ### Save the digest automatically by release version
 
-Set the GitHub Actions repository variable `UNCOVER_RELEASE_IMAGES=true`.
-On a versioned build, pass the published GitHub release tag as `version`.
+Set `release_image: true` and pass the published GitHub release tag as
+`version`.
 Uncover checks out that tag's commit unless `source_ref` is set. If you pass
 `source_ref`, it must resolve to the same commit. After the build, Uncover
 attaches a record with the image name, commit and digest to the GitHub release.
@@ -67,5 +68,16 @@ access (for GHCR, `packages: write`).
 
 A retry reuses a matching existing release record before building. Uncover
 keeps separate records for each registry and image path and refuses to
-overwrite an existing record with a different digest. Builds with only
-`image_tag` continue to build without recording a release image.
+overwrite an existing record with a different digest.
+
+When `release_image` is omitted, the action reads the workflow environment
+variable `UNCOVER_RELEASE_IMAGES`. To reuse an existing repository variable,
+map it into the calling job or step:
+
+```yaml
+env:
+  UNCOVER_RELEASE_IMAGES: ${{ vars.UNCOVER_RELEASE_IMAGES }}
+```
+
+This enables release digest handling for versioned builds. Set
+`release_image: false` to disable recording for a particular build.

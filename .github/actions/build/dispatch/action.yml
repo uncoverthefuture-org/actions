@@ -46,7 +46,6 @@ inputs:
     required: false
   registry:
     required: false
-    default: 'ghcr.io'
   env_name:
     required: false
   env_key:
@@ -61,6 +60,8 @@ inputs:
     description: "JSON string containing secrets. Passed to global env helper."
     required: false
   source_ref:
+    required: false
+  release_image:
     required: false
   version:
     description: "Explicit version/tag to publish (overrides image_tag). Example: v1.2.3"
@@ -129,11 +130,12 @@ runs:
       with:
         image_name: ${{ inputs.image_name != '' && inputs.image_name || fromJSON(steps.pjson.outputs.json).image_name }}
         github_token: ${{ inputs.github_token != '' && inputs.github_token || fromJSON(steps.pjson.outputs.json).github_token }}
-        registry: ${{ inputs.registry != '' && inputs.registry || fromJSON(steps.pjson.outputs.json).registry }}
+        registry: ${{ inputs.registry != '' && inputs.registry || fromJSON(steps.pjson.outputs.json).registry || 'ghcr.io' }}
         env_name: ${{ steps.environment.outputs.env_name }}
         env_key: ${{ steps.environment.outputs.env_key }}
         deploy_enabled: ${{ steps.environment.outputs.deploy_enabled }}
         image_tag: ${{ steps.environment.outputs.image_tag }}
+        release_image: ${{ inputs.release_image || format('{0}', fromJSON(steps.pjson.outputs.json).release_image) }}
         source_ref: ${{ inputs.source_ref != '' && inputs.source_ref || fromJSON(steps.pjson.outputs.json).source_ref }}
         version: ${{ inputs.version != '' && inputs.version || fromJSON(steps.pjson.outputs.json).version }}
         secrets_json: ${{ inputs.secrets_json }}

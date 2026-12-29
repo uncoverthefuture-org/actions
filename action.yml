@@ -46,6 +46,9 @@ outputs:
   source_revision:
     description: 'Full commit SHA checked out by build-and-push.'
     value: ${{ steps.bdisp.outputs.source_revision }}
+  superseded:
+    description: 'Whether the SSH deployment was skipped because the branch advanced.'
+    value: ${{ steps.appdisp.outputs.superseded }}
   active_image_digest:
     description: 'Image digest observed on the running SSH deployment.'
     value: ${{ steps.appdisp.outputs.active_image_digest }}
