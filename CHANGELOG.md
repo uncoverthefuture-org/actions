@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.11.0](https://github.com/uncoverthefuture-org/actions/compare/v1.10.0...v1.11.0) (2026-12-29)
+
+
+### Features
+
+* add opt-in release image and deployment freshness checks ([52c2997](https://github.com/uncoverthefuture-org/actions/commit/52c2997e9d080cfa81567c871b298c528bf0ff98))
+
+
+### Bug Fixes
+
+* honor registry settings in release image dispatch ([7352d9e](https://github.com/uncoverthefuture-org/actions/commit/7352d9ef10c126e4043e42c928b05b823e034c51))
+* read legacy release image setting from workflow environment ([7ebca28](https://github.com/uncoverthefuture-org/actions/commit/7ebca286629c81f3c3d2f1f76f387b04a862d452))
+
 ## [1.10.0](https://github.com/uncoverthefuture-org/actions/compare/v1.9.2...v1.10.0) (2026-12-29)
 
 
