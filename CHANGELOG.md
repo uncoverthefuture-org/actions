@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.13.0](https://github.com/uncoverthefuture-org/actions/compare/v1.12.0...v1.13.0) (2026-12-29)
+
+
+### Features
+
+* add opt-in public HTTPS deployment smoke checks ([7392169](https://github.com/uncoverthefuture-org/actions/commit/739216923edda881aadc0a5c742d8a44dd5e66df))
+
+
+### Bug Fixes
+
+* validate smoke URL host and port before deployment ([1e6145e](https://github.com/uncoverthefuture-org/actions/commit/1e6145e3753669f0c8f1468dc79ba692f96e6f19))
+
 ## [1.12.0](https://github.com/uncoverthefuture-org/actions/compare/v1.11.0...v1.12.0) (2026-12-29)
 
 
