@@ -182,15 +182,26 @@ jobs:
           subaction: ssh-container-deploy
           params_json: '{"validate_network_inputs":true,"container_port":65536,"ssh_host":"example.invalid","ssh_key":"fixture"}'
 
+      - name: Validate smoke auth through the public action
+        id: validate_smoke
+        continue-on-error: true
+        uses: ./uncover-action
+        with:
+          subaction: ssh-container-deploy
+          smoke_auth_header: invalid-fixture-header
+          params_json: '{"smoke_url":"https://example.invalid/health","smoke_expected_status":204,"ssh_host":"example.invalid","ssh_key":"fixture"}'
+
       - name: Verify opted-in guards stop deployment before SSH
         env:
           DIGEST_OUTCOME: ${{ steps.require_digest.outcome }}
           CONFIG_OUTCOME: ${{ steps.require_config.outcome }}
           NETWORK_OUTCOME: ${{ steps.validate_network.outcome }}
+          SMOKE_OUTCOME: ${{ steps.validate_smoke.outcome }}
         run: |
           test "$DIGEST_OUTCOME" = failure
           test "$CONFIG_OUTCOME" = failure
           test "$NETWORK_OUTCOME" = failure
+          test "$SMOKE_OUTCOME" = failure
           test ! -e "$RUNNER_TEMP/ssh-probe-called"
 
       - name: Allow legacy parameters to reach SSH

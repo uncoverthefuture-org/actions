@@ -143,6 +143,15 @@ inputs:
     required: false
   validate_network_inputs:
     required: false
+  smoke_url:
+    description: 'Public HTTPS URL to check after deployment.'
+    required: false
+  smoke_expected_status:
+    description: 'Expected HTTP status for the post-deployment check.'
+    required: false
+  smoke_auth_header:
+    description: 'Optional secret HTTP header for the post-deployment check.'
+    required: false
   skip_superseded:
     required: false
   image_digest:
@@ -326,13 +335,6 @@ runs:
         subaction: ${{ inputs.subaction }}
         allowed: ssh-container-deploy|doctl-container-deploy|aws-ssm-container-deploy|write-remote-env-file|extract-version|release-checkpoint
 
-    - name: Debug - Show params JSON
-      if: ${{ inputs.subaction != 'release-checkpoint' }}
-      shell: bash
-      run: |
-        echo "Debug: params_json output"
-        echo '${{ steps.params.outputs.json }}'
-
     - name: Validate base SSH for app subactions
       if: ${{ inputs.subaction == 'write-remote-env-file' || inputs.subaction == 'ssh-container-deploy' || inputs.subaction == 'doctl-container-deploy' }}
       uses: ./.github/actions/app/common/validate-base-ssh
@@ -383,6 +385,9 @@ runs:
         require_image_digest: ${{ inputs.require_image_digest || format('{0}', fromJSON(steps.params.outputs.json).require_image_digest) || 'false' }}
         require_runtime_config: ${{ inputs.require_runtime_config || format('{0}', fromJSON(steps.params.outputs.json).require_runtime_config) || 'false' }}
         validate_network_inputs: ${{ inputs.validate_network_inputs || format('{0}', fromJSON(steps.params.outputs.json).validate_network_inputs) || 'false' }}
+        smoke_url: ${{ inputs.smoke_url || fromJSON(steps.params.outputs.json).smoke_url }}
+        smoke_expected_status: ${{ inputs.smoke_expected_status || format('{0}', fromJSON(steps.params.outputs.json).smoke_expected_status) || '200' }}
+        smoke_auth_header: ${{ inputs.smoke_auth_header }}
         skip_superseded: ${{ inputs.skip_superseded || format('{0}', fromJSON(steps.params.outputs.json).skip_superseded) || 'false' }}
         ssh_host: ${{ inputs.ssh_host != '' && inputs.ssh_host || fromJSON(steps.params.outputs.json).ssh_host }}
         ssh_user: ${{ inputs.ssh_user != '' && inputs.ssh_user || fromJSON(steps.params.outputs.json).ssh_user }}
