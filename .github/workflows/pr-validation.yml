@@ -87,3 +87,42 @@ jobs:
           test "$LEGACY" = v1.2.3
           test "$CHECKPOINT" = v1.2.4-rc.1
           test "$PROPOSED" = v2.0.0
+
+      - name: Stub release lookup and record the requested image
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-bin"
+          cat > "$RUNNER_TEMP/release-bin/gh" <<'SH'
+          #!/usr/bin/env bash
+          set -eu
+          if [[ "$1 $2" == 'release view' ]]; then
+            printf '%s %s\n' "$3" "$IMAGE" >> "$RUNNER_TEMP/release-requests"
+          fi
+          exit 1
+          SH
+          chmod +x "$RUNNER_TEMP/release-bin/gh"
+          echo "$RUNNER_TEMP/release-bin" >> "$GITHUB_PATH"
+
+      - name: Route release build parameters through the public action
+        id: release_build
+        continue-on-error: true
+        uses: ./uncover-action
+        with:
+          subaction: build-and-push
+          params_json: '{"release_image":true,"version":"v1.2.3","registry":"registry.example:5000","image_name":"team/sample"}'
+
+      - name: Route release deployment parameters through the public action
+        id: release_deploy
+        continue-on-error: true
+        uses: ./uncover-action
+        with:
+          subaction: ssh-container-deploy
+          params_json: '{"release_image":true,"version":"v1.2.3","registry":"registry.example:5000","image_name":"team/sample","ssh_host":"example.invalid","ssh_key":"fixture"}'
+
+      - name: Verify release lookup ran with the requested registry
+        env:
+          BUILD_OUTCOME: ${{ steps.release_build.outcome }}
+          DEPLOY_OUTCOME: ${{ steps.release_deploy.outcome }}
+        run: |
+          test "$BUILD_OUTCOME" = failure
+          test "$DEPLOY_OUTCOME" = failure
+          test "$(cat "$RUNNER_TEMP/release-requests")" = "$(printf '%s\n' 'v1.2.3 registry.example:5000/team/sample' 'v1.2.3 registry.example:5000/team/sample')"
