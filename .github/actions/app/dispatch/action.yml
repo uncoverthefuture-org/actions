@@ -137,6 +137,12 @@ inputs:
     required: false
   release_image:
     required: false
+  require_image_digest:
+    required: false
+  require_runtime_config:
+    required: false
+  validate_network_inputs:
+    required: false
   skip_superseded:
     required: false
   image_digest:
@@ -374,6 +380,9 @@ runs:
         quadlet_enabled: ${{ format('{0}', fromJSON(steps.params.outputs.json).quadlet_enabled) == 'false' && 'false' || fromJSON(steps.params.outputs.json).quadlet_enabled || 'true' }}
         rollback_version: ${{ fromJSON(steps.params.outputs.json).rollback_version }}
         release_image: ${{ inputs.release_image || format('{0}', fromJSON(steps.params.outputs.json).release_image) }}
+        require_image_digest: ${{ inputs.require_image_digest || format('{0}', fromJSON(steps.params.outputs.json).require_image_digest) || 'false' }}
+        require_runtime_config: ${{ inputs.require_runtime_config || format('{0}', fromJSON(steps.params.outputs.json).require_runtime_config) || 'false' }}
+        validate_network_inputs: ${{ inputs.validate_network_inputs || format('{0}', fromJSON(steps.params.outputs.json).validate_network_inputs) || 'false' }}
         skip_superseded: ${{ inputs.skip_superseded || format('{0}', fromJSON(steps.params.outputs.json).skip_superseded) || 'false' }}
         ssh_host: ${{ inputs.ssh_host != '' && inputs.ssh_host || fromJSON(steps.params.outputs.json).ssh_host }}
         ssh_user: ${{ inputs.ssh_user != '' && inputs.ssh_user || fromJSON(steps.params.outputs.json).ssh_user }}
