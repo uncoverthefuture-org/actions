@@ -161,7 +161,7 @@ blue_snapshot="$RELEASE_ROOT/releases/$blue/release.json"
 blue_name=$(jq -er .container "$blue_snapshot")
 blue_image=$(jq -er .image "$blue_snapshot")
 podman rm -f "$blue_name" >/dev/null
-podman rmi "$blue_image" >/dev/null
+podman rmi --force "$blue_image" >/dev/null
 if podman image exists "$blue_image"; then exit 1; fi
 podman rm -f "$runtime_prefix-registry" >/dev/null
 ROLLBACK_VERSION=v1.2.3 bash "$repo/.github/actions/scripts/app/run-deployment.sh"
