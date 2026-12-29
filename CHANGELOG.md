@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.12.0](https://github.com/uncoverthefuture-org/actions/compare/v1.11.0...v1.12.0) (2026-12-29)
+
+
+### Features
+
+* add opt-in SSH deployment validation ([4239423](https://github.com/uncoverthefuture-org/actions/commit/4239423e354208aee961bf373f3e0400d55f59dc))
+
+
+### Bug Fixes
+
+* validate opted-in ports as decimal and test public preflight ([d966f70](https://github.com/uncoverthefuture-org/actions/commit/d966f70de765a72d6e2e0a2e012ccecd75542877))
+
 ## [1.11.0](https://github.com/uncoverthefuture-org/actions/compare/v1.10.0...v1.11.0) (2026-12-29)
 
 
