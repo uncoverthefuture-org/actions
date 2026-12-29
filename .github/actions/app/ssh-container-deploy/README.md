@@ -84,13 +84,14 @@ application readiness or smoke check to verify service behavior.
 
 ### Deploy with just the release version
 
-When `UNCOVER_RELEASE_IMAGES=true`, pass `version` to the deploy step and use
+Set `release_image` to `true` and pass `version` to the deploy step. Use
 the same registry and image name as the build.
 
 ```yaml
 subaction: ssh-container-deploy
 params_json: |
   {
+    "release_image": true,
     "version": "v1.2.3"
   }
 ```
@@ -102,6 +103,29 @@ record fails before SSH, with no fallback to the mutable registry tag. For the
 lookup, the deploy job's `GITHUB_TOKEN` needs `contents: read`. Private images
 also need registry pull access (for GHCR, `packages: read`).
 
-An explicit `image_digest` still takes precedence. Tag-only deployments and
-repositories without the variable keep their existing behavior. Release
-digest lookup applies to single-container SSH deployment.
+Release digest lookup applies to single-container SSH deployment. If you
+also pass `image_digest` with `release_image: true`, it must match the saved
+digest. Snapshot rollbacks restore the selected snapshot.
+
+Omitting `release_image` keeps the repository variable
+`UNCOVER_RELEASE_IMAGES` in effect and preserves precedence for an explicit
+`image_digest`. Set `release_image: false` to disable release lookup for a
+particular deployment.
+
+### Skip superseded branch deployments
+
+Set `skip_superseded: true` in `params_json` to check the branch head before
+deploying a push. If the branch has moved, the action succeeds without
+connecting to the host and sets `superseded=true`. For a deploy step with
+`id: deploy`, use this condition on follow-up steps that require a rollout:
+
+```yaml
+if: ${{ steps.deploy.outputs.superseded == 'false' }}
+```
+
+Keep the concurrency group and queue on the calling GitHub Actions job. The
+freshness check runs when the deploy step starts, including after the job
+waits in that queue. It applies to branch pushes without a release version or
+rollback version. Manual runs, tag pushes, release deployments, and rollbacks
+bypass the check. The job token needs `contents: read`. A failed branch lookup
+fails the action before SSH.

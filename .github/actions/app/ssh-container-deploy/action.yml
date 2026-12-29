@@ -273,6 +273,12 @@ inputs: # All parameters accepted by this action
   image_tag:
     description: "Image tag to deploy (example: v1.2.3 or production-abcdef). Lower priority than version."
     required: false
+  release_image:
+    description: 'Resolve version to its recorded release digest. When omitted, use UNCOVER_RELEASE_IMAGES.'
+    required: false
+  skip_superseded:
+    description: 'Skip an automatic branch push that no longer matches the branch head. Release versions and rollbacks bypass this check.'
+    default: 'false'
   image_digest:
     description: "Immutable sha256 manifest digest. Takes precedence over version and image_tag for single-container deployment."
     required: false
@@ -402,6 +408,9 @@ inputs: # All parameters accepted by this action
     default: "/"
 
 outputs:
+  superseded:
+    description: 'Whether the deployment was skipped because the branch advanced.'
+    value: ${{ steps.freshness.outputs.superseded }}
   active_image_digest:
     description: "Image digest inspected on the running container (can be platform-specific)."
     value: ${{ steps.rollout.outputs.active_image_digest }}
@@ -415,7 +424,39 @@ outputs:
 runs: # Composite action implementation
   using: "composite"
   steps:
+    - name: Check branch freshness
+      id: freshness
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SKIP_SUPERSEDED: ${{ inputs.skip_superseded }}
+        VERSION: ${{ inputs.version }}
+        ROLLBACK_VERSION: ${{ inputs.rollback_version }}
+      run: |
+        case "$SKIP_SUPERSEDED" in
+          true|false) ;;
+          *) echo '::error::skip_superseded must be true or false' >&2; exit 1 ;;
+        esac
+        if [[ "$SKIP_SUPERSEDED" == true && "$GITHUB_EVENT_NAME" == push &&
+              "$GITHUB_REF" == refs/heads/* && -z "$VERSION" && -z "$ROLLBACK_VERSION" ]]; then
+          branch="${GITHUB_REF#refs/heads/}"
+          encoded_branch=$(jq -nr --arg branch "$branch" '$branch | @uri')
+          if ! head=$(gh api "repos/$GITHUB_REPOSITORY/branches/$encoded_branch" --jq '.commit.sha') ||
+            [[ ! "$head" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Could not verify the current head of $branch" >&2
+            exit 1
+          fi
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            printf 'Skipped deployment of `%s`. The branch `%s` is now at `%s`.\n' \
+              "$GITHUB_SHA" "$branch" "$head" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+        fi
+        echo "superseded=false" >> "$GITHUB_OUTPUT"
+
     - name: Validate release options
+      if: ${{ steps.freshness.outputs.superseded != 'true' }}
       id: release-options
       uses: ./.github/actions/app/common/release-options
       with:
@@ -425,6 +466,7 @@ runs: # Composite action implementation
         rollback_version: ${{ inputs.rollback_version }}
 
     - name: Compute derived defaults # Derive slug, env, domain, tags, etc.
+      if: ${{ steps.freshness.outputs.superseded != 'true' }}
       id: dfl
       uses: ./.github/actions/app/common/compute-defaults
       with:
@@ -437,20 +479,38 @@ runs: # Composite action implementation
         domain_prefix_dev: ${{ inputs.domain_prefix_dev }} # Dev prefix
 
     - name: Validate immutable image selection
+      if: ${{ steps.freshness.outputs.superseded != 'true' }}
       id: image
       shell: bash
       env:
         IMAGE_DIGEST: ${{ inputs.image_digest }}
         USE_COMPOSE: ${{ inputs.use_compose }}
-        RELEASE_IMAGES: ${{ vars.UNCOVER_RELEASE_IMAGES }}
+        RELEASE_IMAGE: ${{ inputs.release_image }}
+        LEGACY_RELEASE_IMAGES: ${{ vars.UNCOVER_RELEASE_IMAGES }}
         ROLLBACK_VERSION: ${{ inputs.rollback_version }}
         VERSION: ${{ inputs.version }}
         IMAGE: ${{ inputs.registry }}/${{ inputs.image_name || steps.dfl.outputs.image_name }}
         GH_TOKEN: ${{ github.token }}
       run: |
+        case "$RELEASE_IMAGE" in
+          true|false|'') ;;
+          *) echo '::error::release_image must be true or false' >&2; exit 1 ;;
+        esac
         if [[ -n "$ROLLBACK_VERSION" ]]; then
           IMAGE_DIGEST=''
-        elif [[ "$RELEASE_IMAGES" == true && "$USE_COMPOSE" != true && -n "$VERSION" && -z "$IMAGE_DIGEST" ]]; then
+        elif [[ "$RELEASE_IMAGE" == true ]]; then
+          if [[ "$USE_COMPOSE" == true || -z "$VERSION" ]]; then
+            echo '::error::release_image=true requires a version and single-container deployment' >&2
+            exit 1
+          fi
+          recorded_digest=$(bash "$GITHUB_ACTION_PATH/../../scripts/util/release-image.sh" resolve "$VERSION" "$IMAGE")
+          if [[ -n "$IMAGE_DIGEST" && "$IMAGE_DIGEST" != "$recorded_digest" ]]; then
+            echo '::error::image_digest does not match the recorded release image' >&2
+            exit 1
+          fi
+          IMAGE_DIGEST="$recorded_digest"
+        elif [[ -z "$RELEASE_IMAGE" && "$LEGACY_RELEASE_IMAGES" == true &&
+                "$USE_COMPOSE" != true && -n "$VERSION" && -z "$IMAGE_DIGEST" ]]; then
           IMAGE_DIGEST=$(bash "$GITHUB_ACTION_PATH/../../scripts/util/release-image.sh" resolve "$VERSION" "$IMAGE")
         fi
         if [[ -n "$IMAGE_DIGEST" ]]; then
@@ -466,6 +526,7 @@ runs: # Composite action implementation
         fi
 
     - name: Probe SSH reachability # Fast pre-probe to avoid noisy timeouts
+      if: ${{ steps.freshness.outputs.superseded != 'true' }}
       id: reach
       uses: ./.github/actions/common/ssh-probe
       with:
@@ -475,7 +536,7 @@ runs: # Composite action implementation
         ssh_port: ${{ inputs.ssh_port }}
 
     - name: Fail when SSH host is unreachable
-      if: ${{ steps.reach.outputs.reachable != 'true' }}
+      if: ${{ steps.freshness.outputs.superseded != 'true' && (steps.reach.outputs.reachable != 'true') }}
       shell: bash
       run: |
         set -euo pipefail
@@ -551,6 +612,7 @@ runs: # Composite action implementation
         echo "::warning::Environment file will not be written. The container may use old/stale environment variables. Set DEV_ENV_B64 job-level env var or pass secrets_json to enable automatic env file updates."
 
     - name: Validate deploy inputs
+      if: ${{ steps.freshness.outputs.superseded != 'true' }}
       id: preflight
       shell: bash
       env:
@@ -611,6 +673,7 @@ runs: # Composite action implementation
         echo "traefik_email_resolved=$RESOLVED_EMAIL" >> "$GITHUB_OUTPUT"
 
     - name: Deployment Banner
+      if: ${{ steps.freshness.outputs.superseded != 'true' }}
       shell: bash
       run: |
         TAG="${{ inputs.version != '' && inputs.version || (inputs.image_tag != '' && inputs.image_tag || steps.dfl.outputs.image_tag_default) }}"
@@ -625,7 +688,7 @@ runs: # Composite action implementation
 
     - name: Prepare compose payload
       id: compose
-      if: ${{ inputs.use_compose == 'true' && inputs.compose_yaml_b64 == '' }}
+      if: ${{ steps.freshness.outputs.superseded != 'true' && (inputs.use_compose == 'true' && inputs.compose_yaml_b64 == '') }}
       shell: bash
       env:
         COMPOSE_FILE_NAME: ${{ inputs.compose_file_name }}
@@ -941,7 +1004,7 @@ runs: # Composite action implementation
     # Capture only the rollout result. Stream the full deployment log normally.
     - name: Retrieve rollout image digests
       id: remote_rollout
-      if: inputs.use_compose != 'true'
+      if: ${{ steps.freshness.outputs.superseded != 'true' && (inputs.use_compose != 'true') }}
       uses: appleboy/ssh-action@v1.2.5
       with:
         host: ${{ inputs.ssh_host }}
@@ -957,7 +1020,7 @@ runs: # Composite action implementation
 
     - name: Report rollout image digests
       id: rollout
-      if: inputs.use_compose != 'true'
+      if: ${{ steps.freshness.outputs.superseded != 'true' && (inputs.use_compose != 'true') }}
       shell: bash
       env:
         ROLLOUT: ${{ steps.remote_rollout.outputs.stdout }}

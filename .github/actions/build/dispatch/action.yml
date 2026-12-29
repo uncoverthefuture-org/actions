@@ -62,6 +62,8 @@ inputs:
     required: false
   source_ref:
     required: false
+  release_image:
+    required: false
   version:
     description: "Explicit version/tag to publish (overrides image_tag). Example: v1.2.3"
     required: false
@@ -134,6 +136,7 @@ runs:
         env_key: ${{ steps.environment.outputs.env_key }}
         deploy_enabled: ${{ steps.environment.outputs.deploy_enabled }}
         image_tag: ${{ steps.environment.outputs.image_tag }}
+        release_image: ${{ inputs.release_image || format('{0}', fromJSON(steps.pjson.outputs.json).release_image) }}
         source_ref: ${{ inputs.source_ref != '' && inputs.source_ref || fromJSON(steps.pjson.outputs.json).source_ref }}
         version: ${{ inputs.version != '' && inputs.version || fromJSON(steps.pjson.outputs.json).version }}
         secrets_json: ${{ inputs.secrets_json }}

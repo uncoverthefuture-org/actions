@@ -16,6 +16,8 @@ cat > "$fixture/gh" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1 $2" in
+  'api repos/team/sample/branches/team%2Fdevelop')
+    printf '%s\n' "${MOCK_BRANCH_HEAD:?}" ;;
   'api repos/team/sample/git/ref/tags/v1.2.3')
     printf '{"type":"tag","sha":"%s"}\n' "$TAG_SHA" ;;
   "api repos/team/sample/git/tags/$TAG_SHA")
@@ -70,3 +72,84 @@ reject env TAG_COMMIT="$NEW_SHA" bash "$helper" resolve "$version" "$image"
 reject env RELEASE_DRAFT=true bash "$helper" resolve "$version" "$image"
 
 echo 'Release image records passed for annotated tags, multiple images, safe retries and mismatches'
+
+# Run the actual action steps against the same mocked GitHub API.
+extract_step() {
+  awk -v name="$2" '
+    $0 == "    - name: " name { step=1; next }
+    step && /^    - name:/ { exit }
+    step && /^      run: \|$/ { body=1; next }
+    body { sub(/^        /, ""); print }
+  ' "$1" > "$3"
+  test -s "$3"
+}
+
+ssh_action="$root/.github/actions/app/ssh-container-deploy/action.yml"
+build_action="$root/.github/actions/build/build-and-push/action.yml"
+extract_step "$ssh_action" 'Check branch freshness' "$fixture/freshness.sh"
+extract_step "$ssh_action" 'Validate immutable image selection' "$fixture/deploy-mode.sh"
+extract_step "$build_action" 'Resolve release image record' "$fixture/build-mode.sh"
+
+export GITHUB_OUTPUT="$fixture/output" GITHUB_STEP_SUMMARY="$fixture/summary" RUNNER_TEMP="$fixture"
+export VERSION="$version" IMAGE="$image" IMAGE_DIGEST='' USE_COMPOSE=false
+export ROLLBACK_VERSION='' LEGACY_RELEASE_IMAGES='' RELEASE_IMAGE=true
+
+deploy_mode() {
+  : > "$GITHUB_OUTPUT"
+  GITHUB_ACTION_PATH="$(dirname "$ssh_action")" bash -e -o pipefail "$fixture/deploy-mode.sh"
+}
+deploy_mode
+grep -Fxq "digest=$FIRST_DIGEST" "$GITHUB_OUTPUT"
+reject env GITHUB_ACTION_PATH="$(dirname "$ssh_action")" IMAGE_DIGEST="$OTHER_DIGEST" bash -e -o pipefail "$fixture/deploy-mode.sh"
+grep -q 'does not match the recorded release image' "$fixture/rejected.log"
+reject env GITHUB_ACTION_PATH="$(dirname "$ssh_action")" VERSION='' bash -e -o pipefail "$fixture/deploy-mode.sh"
+reject env GITHUB_ACTION_PATH="$(dirname "$ssh_action")" USE_COMPOSE=true bash -e -o pipefail "$fixture/deploy-mode.sh"
+reject env GITHUB_ACTION_PATH="$(dirname "$ssh_action")" IMAGE=ghcr.io/team/missing bash -e -o pipefail "$fixture/deploy-mode.sh"
+grep -q 'No image digest is recorded' "$fixture/rejected.log"
+RELEASE_IMAGE=false LEGACY_RELEASE_IMAGES=true deploy_mode
+grep -Fxq 'digest=' "$GITHUB_OUTPUT"
+RELEASE_IMAGE='' LEGACY_RELEASE_IMAGES=true deploy_mode
+grep -Fxq "digest=$FIRST_DIGEST" "$GITHUB_OUTPUT"
+RELEASE_IMAGE='' LEGACY_RELEASE_IMAGES=true IMAGE_DIGEST="$OTHER_DIGEST" deploy_mode
+grep -Fxq "digest=$OTHER_DIGEST" "$GITHUB_OUTPUT"
+ROLLBACK_VERSION=previous VERSION='' deploy_mode
+grep -Fxq 'digest=' "$GITHUB_OUTPUT"
+
+build_mode() {
+  : > "$GITHUB_OUTPUT"
+  GITHUB_ACTION_PATH="$(dirname "$build_action")" bash -e -o pipefail "$fixture/build-mode.sh"
+}
+build_mode
+grep -Fxq "revision=$RELEASE_SHA" "$GITHUB_OUTPUT"
+grep -Fxq "digest=$FIRST_DIGEST" "$GITHUB_OUTPUT"
+reject env GITHUB_ACTION_PATH="$(dirname "$build_action")" VERSION='' bash -e -o pipefail "$fixture/build-mode.sh"
+RELEASE_IMAGE=false LEGACY_RELEASE_IMAGES=true build_mode
+test ! -s "$GITHUB_OUTPUT"
+RELEASE_IMAGE='' LEGACY_RELEASE_IMAGES=true build_mode
+grep -Fxq "digest=$FIRST_DIGEST" "$GITHUB_OUTPUT"
+
+export GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/team/develop GITHUB_SHA="$RELEASE_SHA"
+freshness() {
+  : > "$GITHUB_OUTPUT"
+  VERSION="${CHECK_VERSION:-}" ROLLBACK_VERSION="${CHECK_ROLLBACK:-}" \
+    bash -e -o pipefail "$fixture/freshness.sh"
+}
+SKIP_SUPERSEDED=true MOCK_BRANCH_HEAD="$GITHUB_SHA" freshness
+grep -Fxq superseded=false "$GITHUB_OUTPUT"
+SKIP_SUPERSEDED=true MOCK_BRANCH_HEAD="$NEW_SHA" freshness
+grep -Fxq superseded=true "$GITHUB_OUTPUT"
+grep -Fq "$NEW_SHA" "$GITHUB_STEP_SUMMARY"
+reject env SKIP_SUPERSEDED=true VERSION='' bash -e -o pipefail "$fixture/freshness.sh"
+reject env SKIP_SUPERSEDED=true VERSION='' MOCK_BRANCH_HEAD=invalid bash -e -o pipefail "$fixture/freshness.sh"
+SKIP_SUPERSEDED=false freshness
+grep -Fxq superseded=false "$GITHUB_OUTPUT"
+SKIP_SUPERSEDED=true GITHUB_EVENT_NAME=workflow_dispatch freshness
+grep -Fxq superseded=false "$GITHUB_OUTPUT"
+SKIP_SUPERSEDED=true GITHUB_REF=refs/tags/v1.2.3 freshness
+grep -Fxq superseded=false "$GITHUB_OUTPUT"
+SKIP_SUPERSEDED=true CHECK_VERSION=v1.2.3 freshness
+grep -Fxq superseded=false "$GITHUB_OUTPUT"
+SKIP_SUPERSEDED=true CHECK_ROLLBACK=previous freshness
+grep -Fxq superseded=false "$GITHUB_OUTPUT"
+
+echo 'Opt-in release selection and superseded push checks passed'
