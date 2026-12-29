@@ -36,6 +36,7 @@ jobs:
 | `image_name` | Image name (`org/repo`). Defaults to current repo. | No | |
 | `version` | Explicit version/tag to publish (overrides `image_tag`) | No | |
 | `image_tag` | Tag to publish (e.g. SHA or branch name). Used if `version` unset. | No | |
+| `source_ref` | Git branch, tag, or commit to check out. Defaults to the workflow checkout. | No | |
 | `github_token` | Token for registry auth. | No | `github.token` |
 | `secrets_json` | JSON string of secrets for build-time env injection | No | |
 | `env_name` | Override environment name | No | |
@@ -46,3 +47,25 @@ jobs:
 |--------|-------------|
 | `image_tag` | The tag that was pushed |
 | `env_name` | Use environment name |
+| `source_revision` | Full checked-out Git commit. Also set on the OCI revision label. |
+| `image_digest` | Manifest digest returned by Buildx after the push. |
+| `image_ref` | Fully qualified published image reference using `@sha256:…`. |
+
+When promoting a release, pass its tag or commit as `source_ref` and record
+`source_revision` and `image_digest` with the release. Pass that saved digest to
+the deployment action after approval.
+
+### Save the digest automatically by release version
+
+Set the GitHub Actions repository variable `UNCOVER_RELEASE_IMAGES=true`.
+On a versioned build, pass the published GitHub release tag as `version`.
+Uncover checks out that tag's commit unless `source_ref` is set. If you pass
+`source_ref`, it must resolve to the same commit. After the build, Uncover
+attaches a record with the image name, commit and digest to the GitHub release.
+The build job's `GITHUB_TOKEN` needs `contents: write` and registry publish
+access (for GHCR, `packages: write`).
+
+A retry reuses a matching existing release record before building. Uncover
+keeps separate records for each registry and image path and refuses to
+overwrite an existing record with a different digest. Builds with only
+`image_tag` continue to build without recording a release image.

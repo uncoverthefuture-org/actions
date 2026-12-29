@@ -47,6 +47,8 @@ source "${SCRIPT_DIR}/../log/logging.sh"
 source "${SCRIPT_DIR}/../util/normalize.sh"
 # shellcheck source=../util/sudo.sh
 source "${SCRIPT_DIR}/../util/sudo.sh"
+# shellcheck source=../util/podman.sh
+source "${SCRIPT_DIR}/../util/podman.sh"
 
 if [ "${DEBUG:-false}" = "true" ]; then set -x; fi
 
@@ -59,6 +61,13 @@ IMAGE_NAME_RAW="${IMAGE_NAME:-}"
 IMAGE_NAME=$(normalize_string "$IMAGE_NAME_RAW" "image name")
 IMAGE_TAG="${IMAGE_TAG:-}"
 USE_COMPOSE="${USE_COMPOSE:-false}"
+IMAGE_DIGEST="${IMAGE_DIGEST:-}"
+if [[ "$USE_COMPOSE" == true && -n "$IMAGE_DIGEST" ]]; then
+  echo '::error::Image digest selection is only supported for single-container deployment' >&2
+  exit 1
+fi
+DEPLOY_IMAGE_REF=$(podman_deployment_image_ref "${IMAGE_REGISTRY:-ghcr.io}" "$IMAGE_NAME" "${IMAGE_TAG:-latest}" "$IMAGE_DIGEST")
+readonly DEPLOY_IMAGE_REF
 
 # --- Registry authentication --------------------------------------------------------
 REGISTRY_LOGIN="${REGISTRY_LOGIN:-false}"
@@ -286,6 +295,7 @@ export REMOTE_ENV_FILE="${REMOTE_ENV_FILE:-$ENV_FILE}"
 export IMAGE_REGISTRY
 export IMAGE_NAME
 export IMAGE_TAG
+export IMAGE_DIGEST
 export REGISTRY_LOGIN
 
 # Set registry credentials based on registry type
@@ -584,7 +594,7 @@ echo "  App: $APP_SLUG"
 if [ "$USE_COMPOSE" = "true" ]; then
   echo "  Mode: docker-compose (${COMPOSE_FILE_NAME:-docker-compose.yaml})"
 else
-  echo "  Image: $IMAGE_REGISTRY/$IMAGE_NAME:$IMAGE_TAG"
+  echo "  Image: $DEPLOY_IMAGE_REF"
 fi
 echo "  Traefik: $TRAEFIK_ENABLED"
 echo "  Env Directory: ${REMOTE_ENV_DIR:-'(not set)'}"
@@ -646,7 +656,7 @@ if [ -z "$CONTAINER_NAME_FOR_PRUNE" ]; then
 fi
 
 # Compute image ref for preservation during pruning
-IMAGE_REF_FOR_PRUNE="${IMAGE_REGISTRY:+$IMAGE_REGISTRY/}${IMAGE_NAME}:${IMAGE_TAG}"
+IMAGE_REF_FOR_PRUNE="$DEPLOY_IMAGE_REF"
 
 if [ "${USE_COMPOSE:-false}" = "true" ]; then
   echo "::notice::Compose mode: skipping Podman prune so compose services and images are left untouched." >&2

@@ -261,6 +261,9 @@ inputs: # All parameters accepted by this action
   image_tag:
     description: "Image tag to deploy (example: v1.2.3 or production-abcdef). Lower priority than version."
     required: false
+  image_digest:
+    description: "Immutable sha256 manifest digest. Takes precedence over version and image_tag for single-container deployment."
+    required: false
   version:
     description: "Explicit version/tag to deploy (overrides image_tag). Example: v1.2.3"
     required: false
@@ -387,6 +390,12 @@ inputs: # All parameters accepted by this action
     default: "/"
 
 outputs:
+  active_image_digest:
+    description: "Image digest inspected on the running container (can be platform-specific)."
+    value: ${{ steps.rollout.outputs.active_image_digest }}
+  previous_image_digest:
+    description: "Image digest inspected on the previously running container, if present."
+    value: ${{ steps.rollout.outputs.previous_image_digest }}
   host_port:
     description: "The resolved host port assigned to the container (when Traefik is disabled)."
     value: ${{ steps.resolve_port.outputs.host_port }}
@@ -405,6 +414,32 @@ runs: # Composite action implementation
         domain_prefix_prod: ${{ inputs.domain_prefix_prod }} # Prod prefix
         domain_prefix_staging: ${{ inputs.domain_prefix_staging }} # Staging prefix
         domain_prefix_dev: ${{ inputs.domain_prefix_dev }} # Dev prefix
+
+    - name: Validate immutable image selection
+      id: image
+      shell: bash
+      env:
+        IMAGE_DIGEST: ${{ inputs.image_digest }}
+        USE_COMPOSE: ${{ inputs.use_compose }}
+        RELEASE_IMAGES: ${{ vars.UNCOVER_RELEASE_IMAGES }}
+        VERSION: ${{ inputs.version }}
+        IMAGE: ${{ inputs.registry }}/${{ inputs.image_name || steps.dfl.outputs.image_name }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if [[ "$RELEASE_IMAGES" == true && "$USE_COMPOSE" != true && -n "$VERSION" && -z "$IMAGE_DIGEST" ]]; then
+          IMAGE_DIGEST=$(bash "$GITHUB_ACTION_PATH/../../scripts/util/release-image.sh" resolve "$VERSION" "$IMAGE")
+        fi
+        if [[ -n "$IMAGE_DIGEST" ]]; then
+          if [[ "$USE_COMPOSE" == true || ! "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo '::error::image_digest must be a sha256 manifest digest for a single-container deployment'
+            exit 1
+          fi
+        fi
+        echo "digest=$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
+        if [[ "$USE_COMPOSE" != true ]]; then
+          rollout_key=$(openssl rand -hex 16)
+          echo "rollout_key=$rollout_key" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Probe SSH reachability # Fast pre-probe to avoid noisy timeouts
       id: reach
@@ -558,6 +593,8 @@ runs: # Composite action implementation
         echo "::notice::🚀 Starting Deployment to ${{ inputs.ssh_host }}"
         if [ "${{ inputs.use_compose }}" = "true" ]; then
           echo "::notice::🐳 Compose mode: ${{ inputs.compose_file_name }}"
+        elif [ -n '${{ steps.image.outputs.digest }}' ]; then
+          echo "::notice::📦 Image: ${{ inputs.image_name != '' && inputs.image_name || steps.dfl.outputs.image_name }}@${{ steps.image.outputs.digest }}"
         else
           echo "::notice::📦 Image: ${{ inputs.image_name != '' && inputs.image_name || steps.dfl.outputs.image_name }}:$TAG"
         fi
@@ -606,6 +643,7 @@ runs: # Composite action implementation
           export IMAGE_REGISTRY='${{ inputs.registry }}'
           export IMAGE_NAME='${{ inputs.image_name != '' && inputs.image_name || steps.dfl.outputs.image_name }}'
           export IMAGE_TAG='${{ inputs.version != '' && inputs.version || (inputs.image_tag != '' && inputs.image_tag || steps.dfl.outputs.image_tag_default) }}'
+          export IMAGE_DIGEST='${{ steps.image.outputs.digest }}'
           export REGISTRY_LOGIN='${{ inputs.registry_login }}'
           if [ '${{ inputs.registry }}' = 'ghcr.io' ]; then
             export REGISTRY_USERNAME='${{ inputs.registry_username != '' && inputs.registry_username || github.actor }}'
@@ -857,7 +895,58 @@ runs: # Composite action implementation
           echo "::notice::Using caller-provided TRAEFIK_MODE=$TRAEFIK_MODE." >&2
           fi
 
-          "$HOME/uactions/scripts/app/start-container-deployment.sh"
+          if [ -n "$IMAGE_DIGEST" ] &&
+             ! grep -Fq 'REQUESTED_IMAGE_DIGEST=' "$HOME/uactions/scripts/app/deploy-container.sh"; then
+            echo '::error::The remote deployment scripts do not support digest selection'
+            exit 1
+          fi
+          if [ -z '${{ steps.image.outputs.rollout_key }}' ]; then
+            "$HOME/uactions/scripts/app/start-container-deployment.sh"
+          else
+            UACTIONS_ROLLOUT_FILE=$(mktemp) || exit 1
+            export UACTIONS_ROLLOUT_FILE
+            trap 'rm -f -- "$UACTIONS_ROLLOUT_FILE"' EXIT
+            "$HOME/uactions/scripts/app/start-container-deployment.sh" || exit $?
+            mv -- "$UACTIONS_ROLLOUT_FILE" "$HOME/.uactions-rollout-${{ steps.image.outputs.rollout_key }}"
+          fi
+
+    # Capture only the rollout result. Stream the full deployment log normally.
+    - name: Retrieve rollout image digests
+      id: remote_rollout
+      if: inputs.use_compose != 'true'
+      uses: appleboy/ssh-action@v1.2.5
+      with:
+        host: ${{ inputs.ssh_host }}
+        username: ${{ inputs.ssh_user }}
+        key: ${{ inputs.ssh_key }}
+        port: ${{ inputs.ssh_port }}
+        fingerprint: ${{ inputs.ssh_fingerprint }}
+        capture_stdout: true
+        script: |
+          result="$HOME/.uactions-rollout-${{ steps.image.outputs.rollout_key }}"
+          grep -E '^(active|previous)_image_digest=sha256:[a-f0-9]{64}$' "$result" || true
+          rm -f -- "$result"
+
+    - name: Report rollout image digests
+      id: rollout
+      if: inputs.use_compose != 'true'
+      shell: bash
+      env:
+        ROLLOUT: ${{ steps.remote_rollout.outputs.stdout }}
+        IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+      run: |
+        active=$(sed -nE 's/^active_image_digest=(sha256:[a-f0-9]{64})$/\1/p' <<< "$ROLLOUT")
+        previous=$(sed -nE 's/^previous_image_digest=(sha256:[a-f0-9]{64})$/\1/p' <<< "$ROLLOUT")
+        if [[ -n "$IMAGE_DIGEST" && ! "$active" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+          echo '::error::The remote host did not confirm the running image digest'
+          exit 1
+        fi
+        if [[ "$active" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+          echo "active_image_digest=$active" >> "$GITHUB_OUTPUT"
+        fi
+        if [[ "$previous" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+          echo "previous_image_digest=$previous" >> "$GITHUB_OUTPUT"
+        fi
 
     # Resolve the assigned host port when Traefik is disabled.
     # This reads the .host-port file created by compute-host-port.sh on the server,
