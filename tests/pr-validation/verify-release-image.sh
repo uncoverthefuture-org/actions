@@ -88,11 +88,13 @@ ssh_action="$root/.github/actions/app/ssh-container-deploy/action.yml"
 build_action="$root/.github/actions/build/build-and-push/action.yml"
 extract_step "$ssh_action" 'Check branch freshness' "$fixture/freshness.sh"
 extract_step "$ssh_action" 'Validate immutable image selection' "$fixture/deploy-mode.sh"
+extract_step "$ssh_action" 'Validate rollout configuration' "$fixture/rollout-config.sh"
 extract_step "$build_action" 'Resolve release image record' "$fixture/build-mode.sh"
 
 export GITHUB_OUTPUT="$fixture/output" GITHUB_STEP_SUMMARY="$fixture/summary" RUNNER_TEMP="$fixture"
 export VERSION="$version" IMAGE="$image" IMAGE_DIGEST='' USE_COMPOSE=false
-export ROLLBACK_VERSION='' LEGACY_RELEASE_IMAGES='' RELEASE_IMAGE=true
+export ROLLBACK_VERSION='' LEGACY_RELEASE_IMAGES='' RELEASE_IMAGE=true REQUIRE_IMAGE_DIGEST=false
+export REQUIRE_RUNTIME_CONFIG=false VALIDATE_NETWORK_INPUTS=false ENV_B64='' ENV_CONTENT='' DOMAIN='' CONTAINER_PORT=''
 
 deploy_mode() {
   : > "$GITHUB_OUTPUT"
@@ -114,6 +116,29 @@ RELEASE_IMAGE='' LEGACY_RELEASE_IMAGES=true IMAGE_DIGEST="$OTHER_DIGEST" deploy_
 grep -Fxq "digest=$OTHER_DIGEST" "$GITHUB_OUTPUT"
 ROLLBACK_VERSION=previous VERSION='' deploy_mode
 grep -Fxq 'digest=' "$GITHUB_OUTPUT"
+
+REQUIRE_IMAGE_DIGEST=true deploy_mode
+grep -Fxq "digest=$FIRST_DIGEST" "$GITHUB_OUTPUT"
+REQUIRE_IMAGE_DIGEST=true RELEASE_IMAGE=false IMAGE_DIGEST="$FIRST_DIGEST" deploy_mode
+reject env GITHUB_ACTION_PATH="$(dirname "$ssh_action")" REQUIRE_IMAGE_DIGEST=true RELEASE_IMAGE=false bash -e -o pipefail "$fixture/deploy-mode.sh"
+grep -q 'requires a digest-pinned single-container rollout' "$fixture/rejected.log"
+REQUIRE_IMAGE_DIGEST=true ROLLBACK_VERSION=previous VERSION='' deploy_mode
+grep -Fxq 'digest=' "$GITHUB_OUTPUT"
+
+rollout_config() {
+  GITHUB_ACTION_PATH="$(dirname "$ssh_action")" bash -e -o pipefail "$fixture/rollout-config.sh"
+}
+rollout_config
+DOMAIN=https://api.example.com CONTAINER_PORT=65536 rollout_config
+VALIDATE_NETWORK_INPUTS=true REQUIRE_RUNTIME_CONFIG=true ENV_B64=Rk9PPWJhcg== DOMAIN=api.example.com CONTAINER_PORT=5000 rollout_config
+REQUIRE_RUNTIME_CONFIG=true ENV_CONTENT=FOO=bar rollout_config
+REQUIRE_RUNTIME_CONFIG=true ROLLBACK_VERSION=previous rollout_config
+reject env REQUIRE_RUNTIME_CONFIG=true ENV_CONTENT='  ' bash -e -o pipefail "$fixture/rollout-config.sh"
+grep -q 'No runtime configuration was supplied' "$fixture/rejected.log"
+reject env VALIDATE_NETWORK_INPUTS=true DOMAIN=https://api.example.com bash -e -o pipefail "$fixture/rollout-config.sh"
+grep -q 'domain must be a hostname' "$fixture/rejected.log"
+reject env VALIDATE_NETWORK_INPUTS=true GITHUB_ACTION_PATH="$(dirname "$ssh_action")" CONTAINER_PORT=65536 bash -e -o pipefail "$fixture/rollout-config.sh"
+grep -q 'container_port must be an integer' "$fixture/rejected.log"
 
 build_mode() {
   : > "$GITHUB_OUTPUT"
@@ -152,4 +177,4 @@ grep -Fxq superseded=false "$GITHUB_OUTPUT"
 SKIP_SUPERSEDED=true CHECK_ROLLBACK=previous freshness
 grep -Fxq superseded=false "$GITHUB_OUTPUT"
 
-echo 'Opt-in release selection and superseded push checks passed'
+echo 'Release image selection, rollout validation, and superseded push checks passed'

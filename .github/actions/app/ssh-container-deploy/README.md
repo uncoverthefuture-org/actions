@@ -137,3 +137,19 @@ waits in that queue. It applies to branch pushes without a release version or
 rollback version. Manual runs, tag pushes, release deployments, and rollbacks
 bypass the check. The job token needs `contents: read`. A failed branch lookup
 fails the action before SSH.
+
+### Require a pinned image or runtime configuration
+
+Set `require_image_digest: true` in `params_json` to require a single-container
+rollout pinned to `image_digest` or a digest resolved from a release. The action
+fails before SSH when the digest is missing.
+
+Set `require_runtime_config: true` to require runtime environment content from
+`env_b64`, `env_content`, or Uncover’s environment secret selection. Use the
+default when the application can reuse a configuration already on the host.
+
+Set `validate_network_inputs: true` to check an explicit `domain` or
+`container_port` before SSH.
+
+All three inputs default to `false`. Snapshot rollbacks use the saved image and
+runtime configuration.

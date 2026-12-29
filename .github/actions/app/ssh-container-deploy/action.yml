@@ -279,6 +279,15 @@ inputs: # All parameters accepted by this action
   skip_superseded:
     description: 'Skip an automatic branch push that no longer matches the branch head. Release versions and rollbacks bypass this check.'
     default: 'false'
+  require_image_digest:
+    description: 'Require an immutable image digest for a single-container rollout.'
+    default: 'false'
+  require_runtime_config:
+    description: 'Require resolved runtime environment content before a rollout.'
+    default: 'false'
+  validate_network_inputs:
+    description: 'Validate explicit hostname and container port inputs before SSH.'
+    default: 'false'
   image_digest:
     description: "Immutable sha256 manifest digest. Takes precedence over version and image_tag for single-container deployment."
     required: false
@@ -484,6 +493,7 @@ runs: # Composite action implementation
       shell: bash
       env:
         IMAGE_DIGEST: ${{ inputs.image_digest }}
+        REQUIRE_IMAGE_DIGEST: ${{ inputs.require_image_digest }}
         USE_COMPOSE: ${{ inputs.use_compose }}
         RELEASE_IMAGE: ${{ inputs.release_image }}
         LEGACY_RELEASE_IMAGES: ${{ env.UNCOVER_RELEASE_IMAGES }}
@@ -495,6 +505,10 @@ runs: # Composite action implementation
         case "$RELEASE_IMAGE" in
           true|false|'') ;;
           *) echo '::error::release_image must be true or false' >&2; exit 1 ;;
+        esac
+        case "$REQUIRE_IMAGE_DIGEST" in
+          true|false) ;;
+          *) echo '::error::require_image_digest must be true or false' >&2; exit 1 ;;
         esac
         if [[ -n "$ROLLBACK_VERSION" ]]; then
           IMAGE_DIGEST=''
@@ -519,10 +533,70 @@ runs: # Composite action implementation
             exit 1
           fi
         fi
+        if [[ "$REQUIRE_IMAGE_DIGEST" == true && -z "$ROLLBACK_VERSION" && -z "$IMAGE_DIGEST" ]]; then
+          echo '::error::require_image_digest=true requires a digest-pinned single-container rollout' >&2
+          exit 1
+        fi
         echo "digest=$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
         if [[ "$USE_COMPOSE" != true ]]; then
           rollout_key=$(openssl rand -hex 16)
           echo "rollout_key=$rollout_key" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Resolve env secret (optional)
+      id: envsel
+      if: ${{ steps.freshness.outputs.superseded != 'true' && inputs.auto_fetch_env == 'true' && (inputs.env_b64 == '' && inputs.env_content == '') }}
+      uses: ./.github/actions/common/select-env-secret
+      with:
+        env_name: ${{ steps.dfl.outputs.env_name_default }}
+        secrets_json: ${{ inputs.secrets_json }}
+        secret_prefix: ${{ inputs.env_secret_prefix }}
+        secret_suffix: ${{ inputs.env_secret_suffix }}
+        required: false
+
+    - name: Validate rollout configuration
+      if: ${{ steps.freshness.outputs.superseded != 'true' }}
+      shell: bash
+      env:
+        REQUIRE_RUNTIME_CONFIG: ${{ inputs.require_runtime_config }}
+        VALIDATE_NETWORK_INPUTS: ${{ inputs.validate_network_inputs }}
+        ROLLBACK_VERSION: ${{ inputs.rollback_version }}
+        ENV_B64: ${{ inputs.env_b64 || steps.envsel.outputs.env_b64 }}
+        ENV_CONTENT: ${{ inputs.env_content }}
+        DOMAIN: ${{ inputs.domain }}
+        CONTAINER_PORT: ${{ inputs.container_port || inputs.default_container_port }}
+      run: |
+        case "$REQUIRE_RUNTIME_CONFIG" in
+          true|false) ;;
+          *) echo '::error::require_runtime_config must be true or false' >&2; exit 1 ;;
+        esac
+        case "$VALIDATE_NETWORK_INPUTS" in
+          true|false) ;;
+          *) echo '::error::validate_network_inputs must be true or false' >&2; exit 1 ;;
+        esac
+        if [[ -n "$ROLLBACK_VERSION" ]]; then
+          exit 0
+        fi
+        if [[ "$REQUIRE_RUNTIME_CONFIG" == true && -z "${ENV_B64//[[:space:]]/}" && -z "${ENV_CONTENT//[[:space:]]/}" ]]; then
+          echo '::error::No runtime configuration was supplied. Set env_b64, env_content, or configure environment secret selection.' >&2
+          exit 1
+        fi
+        if [[ "$VALIDATE_NETWORK_INPUTS" != true ]]; then
+          exit 0
+        fi
+        if [[ -n "$DOMAIN" ]]; then
+          label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
+          if [[ ${#DOMAIN} -gt 254 || ! "$DOMAIN" =~ ^$label(\.$label)*\.?$ ]]; then
+            echo '::error::domain must be a hostname' >&2
+            exit 1
+          fi
+        fi
+        if [[ -n "$CONTAINER_PORT" ]]; then
+          source "$GITHUB_ACTION_PATH/../../scripts/util/ports.sh"
+          if [[ ! "$CONTAINER_PORT" =~ ^0*[0-9]{1,5}$ ]] || ! validate_port_number "$CONTAINER_PORT"; then
+            echo '::error::container_port must be an integer between 1 and 65535' >&2
+            exit 1
+          fi
         fi
 
     - name: Probe SSH reachability # Fast pre-probe to avoid noisy timeouts
@@ -567,17 +641,6 @@ runs: # Composite action implementation
         ssh_key: ${{ inputs.ssh_key }}
         ssh_port: ${{ inputs.ssh_port }}
         ssh_fingerprint: ${{ inputs.ssh_fingerprint }}
-
-    - name: Resolve env secret (optional)
-      id: envsel
-      if: ${{ steps.reach.outputs.reachable == 'true' && inputs.auto_fetch_env == 'true' && (inputs.env_b64 == '' && inputs.env_content == '') }}
-      uses: ./.github/actions/common/select-env-secret
-      with:
-        env_name: ${{ steps.dfl.outputs.env_name_default }}
-        secrets_json: ${{ inputs.secrets_json }}
-        secret_prefix: ${{ inputs.env_secret_prefix }}
-        secret_suffix: ${{ inputs.env_secret_suffix }}
-        required: false
 
     - name: Debug env file write decision
       if: ${{ steps.reach.outputs.reachable == 'true' }}
