@@ -47,7 +47,24 @@ source "${SCRIPT_DIR}/../log/logging.sh"
 source "${SCRIPT_DIR}/../util/normalize.sh"
 # shellcheck source=../util/sudo.sh
 source "${SCRIPT_DIR}/../util/sudo.sh"
+# shellcheck source=../util/podman.sh
+source "${SCRIPT_DIR}/../util/podman.sh"
 
+if [[ -n "${ROLLBACK_VERSION:-}" ]]; then
+  [[ "${RELEASE_SNAPSHOTS:-false}" == true ]] || { echo '::error::Rollback requires release_snapshots=true' >&2; exit 1; }
+  [[ "${APP_SLUG:-}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ && "${ENV_NAME:-}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || exit 1
+  source "$SCRIPT_DIR/release-manager.sh"
+  release_base="${ENV_FILE_PATH_BASE:-$HOME/deployments}"
+  case "$release_base" in
+    "~/"*) release_base="$HOME/${release_base#\~/}" ;;
+    /home/runner/*) release_base="$HOME/${release_base#/home/runner/}" ;;
+  esac
+  release_rollback "${RELEASE_ROOT:-$release_base/${ENV_NAME}/${APP_SLUG}/managed}" "$ROLLBACK_VERSION"
+  exit $?
+fi
+
+# Snapshot operations handle credentials; do not trace configuration values.
+if [[ "${RELEASE_SNAPSHOTS:-false}" == true ]]; then export DEBUG=false; fi
 if [ "${DEBUG:-false}" = "true" ]; then set -x; fi
 
 # --- Resolve inputs -----------------------------------------------------------------
@@ -59,6 +76,13 @@ IMAGE_NAME_RAW="${IMAGE_NAME:-}"
 IMAGE_NAME=$(normalize_string "$IMAGE_NAME_RAW" "image name")
 IMAGE_TAG="${IMAGE_TAG:-}"
 USE_COMPOSE="${USE_COMPOSE:-false}"
+IMAGE_DIGEST="${IMAGE_DIGEST:-}"
+if [[ "$USE_COMPOSE" == true && -n "$IMAGE_DIGEST" ]]; then
+  echo '::error::Image digest selection is only supported for single-container deployment' >&2
+  exit 1
+fi
+DEPLOY_IMAGE_REF=$(podman_deployment_image_ref "${IMAGE_REGISTRY:-ghcr.io}" "$IMAGE_NAME" "${IMAGE_TAG:-latest}" "$IMAGE_DIGEST")
+readonly DEPLOY_IMAGE_REF
 
 # --- Registry authentication --------------------------------------------------------
 REGISTRY_LOGIN="${REGISTRY_LOGIN:-false}"
@@ -286,6 +310,7 @@ export REMOTE_ENV_FILE="${REMOTE_ENV_FILE:-$ENV_FILE}"
 export IMAGE_REGISTRY
 export IMAGE_NAME
 export IMAGE_TAG
+export IMAGE_DIGEST
 export REGISTRY_LOGIN
 
 # Set registry credentials based on registry type
@@ -584,7 +609,7 @@ echo "  App: $APP_SLUG"
 if [ "$USE_COMPOSE" = "true" ]; then
   echo "  Mode: docker-compose (${COMPOSE_FILE_NAME:-docker-compose.yaml})"
 else
-  echo "  Image: $IMAGE_REGISTRY/$IMAGE_NAME:$IMAGE_TAG"
+  echo "  Image: $DEPLOY_IMAGE_REF"
 fi
 echo "  Traefik: $TRAEFIK_ENABLED"
 echo "  Env Directory: ${REMOTE_ENV_DIR:-'(not set)'}"
@@ -646,11 +671,11 @@ if [ -z "$CONTAINER_NAME_FOR_PRUNE" ]; then
 fi
 
 # Compute image ref for preservation during pruning
-IMAGE_REF_FOR_PRUNE="${IMAGE_REGISTRY:+$IMAGE_REGISTRY/}${IMAGE_NAME}:${IMAGE_TAG}"
+IMAGE_REF_FOR_PRUNE="$DEPLOY_IMAGE_REF"
 
-if [ "${USE_COMPOSE:-false}" = "true" ]; then
+if [[ "${USE_COMPOSE:-false}" == true ]]; then
   echo "::notice::Compose mode: skipping Podman prune so compose services and images are left untouched." >&2
-elif [ "$PODMAN_PRUNE_ENABLED" = "true" ]; then
+elif [[ "$PODMAN_PRUNE_ENABLED" == true && "${RELEASE_SNAPSHOTS:-false}" != true ]]; then
   if [ -f "$HOME/uactions/scripts/infra/prune-podman-storage.sh" ]; then
     echo "================================================================"
     echo "🧹 Running Podman storage cleanup"

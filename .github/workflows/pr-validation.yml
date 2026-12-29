@@ -26,3 +26,64 @@ jobs:
         run: |
           echo "Running bash tests for PR validation..."
           ./tests/pr-validation/verify-action-files.sh
+          bash tests/pr-validation/verify-digest-deploy.sh
+          bash tests/pr-validation/verify-release-image.sh
+
+      - name: Test release checkpoint
+        run: ./tests/release-checkpoint/verify-release-checkpoint.sh
+
+      - name: Test managed release snapshots
+        run: |
+          bash tests/releases/verify-release-manager.sh
+          bash tests/releases/verify-transports.sh
+
+  release-subactions:
+    name: Release subaction compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the action separately from the consumer fixture
+        uses: actions/checkout@v4
+        with:
+          path: uncover-action
+          persist-credentials: false
+
+      - name: Prepare a consumer repository with release tags
+        run: |
+          git init --bare "$RUNNER_TEMP/release-origin.git"
+          git init --initial-branch=main
+          git -c user.name=CI -c user.email=ci@example.com commit --allow-empty -m initial
+          git tag v1.2.3
+          git -c user.name=CI -c user.email=ci@example.com tag -a v1.2.4-rc.1 -m prerelease
+          git remote add origin "$RUNNER_TEMP/release-origin.git"
+          git push origin main --tags
+
+      - name: Resolve a version through extract-version
+        id: legacy
+        uses: ./uncover-action
+        with:
+          subaction: extract-version
+          params_json: '{"version":"v1.2.3"}'
+
+      - name: Verify a remote prerelease through release-checkpoint
+        id: checkpoint
+        uses: ./uncover-action
+        with:
+          subaction: release-checkpoint
+          params_json: '{"version":"1.2.4-rc.1"}'
+
+      - name: Allow a proposed release before its tag exists
+        id: proposed
+        uses: ./uncover-action
+        with:
+          subaction: release-checkpoint
+          params_json: '{"version":"2.0.0","verify_tag":false}'
+
+      - name: Verify public version outputs
+        env:
+          LEGACY: ${{ steps.legacy.outputs.version }}
+          CHECKPOINT: ${{ steps.checkpoint.outputs.version }}
+          PROPOSED: ${{ steps.proposed.outputs.version }}
+        run: |
+          test "$LEGACY" = v1.2.3
+          test "$CHECKPOINT" = v1.2.4-rc.1
+          test "$PROPOSED" = v2.0.0

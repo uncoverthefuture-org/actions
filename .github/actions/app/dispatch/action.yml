@@ -34,6 +34,9 @@ description: 'App dispatch: route short calls to app actions'
 # All inputs are passed through to the selected subaction
 # ============================================================================
 inputs:
+  prod_branch:
+    description: 'Release checkpoint PR target override; when omitted, accepts main or master.'
+    required: false
   # ========================================================================
   # ROUTING
   # ========================================================================
@@ -132,6 +135,9 @@ inputs:
     default: 'ghcr.io'
   image_name:
     description: "Repository/name portion of the container image without tag (example: org/app)."
+    required: false
+  image_digest:
+    description: 'Optional sha256 manifest digest for ssh-container-deploy.'
     required: false
   image_tag:
     description: "Container image tag to deploy (example: v1.2.3)."
@@ -275,9 +281,15 @@ inputs:
     default: 'true'
 
 outputs:
+  active_image_digest:
+    description: 'Image digest observed on the running SSH deployment.'
+    value: ${{ steps.ssh_deploy.outputs.active_image_digest }}
+  previous_image_digest:
+    description: 'Image digest observed on the previously running container, if present.'
+    value: ${{ steps.ssh_deploy.outputs.previous_image_digest }}
   version:
-    description: 'Extracted semantic version returned by extract-version.'
-    value: ${{ steps.extract-version.outputs.version }}
+    description: 'Semantic version returned by release-checkpoint or extract-version.'
+    value: ${{ steps.release-checkpoint.outputs.version || steps.extract-version.outputs.version }}
 
 runs:
   using: 'composite'
@@ -292,6 +304,7 @@ runs:
         params_json: ${{ inputs.params_json }}
 
     - name: Compute derived defaults
+      if: ${{ inputs.subaction != 'release-checkpoint' }}
       id: defaults
       uses: ./.github/actions/app/common/compute-defaults
 
@@ -299,9 +312,10 @@ runs:
       uses: ./.github/actions/common/validate-subaction
       with:
         subaction: ${{ inputs.subaction }}
-        allowed: ssh-container-deploy|doctl-container-deploy|aws-ssm-container-deploy|write-remote-env-file|extract-version
+        allowed: ssh-container-deploy|doctl-container-deploy|aws-ssm-container-deploy|write-remote-env-file|extract-version|release-checkpoint
 
     - name: Debug - Show params JSON
+      if: ${{ inputs.subaction != 'release-checkpoint' }}
       shell: bash
       run: |
         echo "Debug: params_json output"
@@ -344,9 +358,15 @@ runs:
 
    
     - name: ssh-container-deploy
+      id: ssh_deploy
       if: ${{ inputs.subaction == 'ssh-container-deploy' }}
       uses: ./.github/actions/app/ssh-container-deploy
       with:
+        deployment_strategy: ${{ fromJSON(steps.params.outputs.json).deployment_strategy || 'recreate' }}
+        readiness_path: ${{ fromJSON(steps.params.outputs.json).readiness_path || '/' }}
+        release_snapshots: ${{ fromJSON(steps.params.outputs.json).release_snapshots || 'false' }}
+        quadlet_enabled: ${{ format('{0}', fromJSON(steps.params.outputs.json).quadlet_enabled) == 'false' && 'false' || fromJSON(steps.params.outputs.json).quadlet_enabled || 'true' }}
+        rollback_version: ${{ fromJSON(steps.params.outputs.json).rollback_version }}
         ssh_host: ${{ inputs.ssh_host != '' && inputs.ssh_host || fromJSON(steps.params.outputs.json).ssh_host }}
         ssh_user: ${{ inputs.ssh_user != '' && inputs.ssh_user || fromJSON(steps.params.outputs.json).ssh_user }}
         ssh_key: ${{ inputs.ssh_key != '' && inputs.ssh_key || fromJSON(steps.params.outputs.json).ssh_key }}
@@ -371,6 +391,7 @@ runs:
         registry_token: ${{ inputs.registry_token != '' && inputs.registry_token || fromJSON(steps.params.outputs.json).registry_token }}
         registry_login: ${{ inputs.registry_login != '' && inputs.registry_login || fromJSON(steps.params.outputs.json).registry_login }}
         image_name: ${{ inputs.image_name != '' && inputs.image_name || fromJSON(steps.params.outputs.json).image_name || steps.defaults.outputs.image_name }}
+        image_digest: ${{ inputs.image_digest != '' && inputs.image_digest || fromJSON(steps.params.outputs.json).image_digest }}
         image_tag: ${{ inputs.image_tag != '' && inputs.image_tag || fromJSON(steps.params.outputs.json).image_tag }}
         version: ${{ inputs.version != '' && inputs.version || fromJSON(steps.params.outputs.json).version }}
         use_compose: ${{ inputs.use_compose != '' && inputs.use_compose || fromJSON(steps.params.outputs.json).use_compose || 'false' }}
@@ -410,6 +431,11 @@ runs:
       if: ${{ inputs.subaction == 'doctl-container-deploy' }}
       uses: ./.github/actions/app/doctl-container-deploy
       with:
+        deployment_strategy: ${{ fromJSON(steps.params.outputs.json).deployment_strategy || 'recreate' }}
+        readiness_path: ${{ fromJSON(steps.params.outputs.json).readiness_path || '/' }}
+        release_snapshots: ${{ fromJSON(steps.params.outputs.json).release_snapshots || 'false' }}
+        quadlet_enabled: ${{ format('{0}', fromJSON(steps.params.outputs.json).quadlet_enabled) == 'false' && 'false' || fromJSON(steps.params.outputs.json).quadlet_enabled || 'true' }}
+        rollback_version: ${{ fromJSON(steps.params.outputs.json).rollback_version }}
         # DigitalOcean / doctl
         do_token: ${{ fromJSON(steps.params.outputs.json).do_token }}
 
@@ -485,6 +511,11 @@ runs:
       if: ${{ inputs.subaction == 'aws-ssm-container-deploy' }}
       uses: ./.github/actions/app/aws-ssm-container-deploy
       with:
+        deployment_strategy: ${{ fromJSON(steps.params.outputs.json).deployment_strategy || 'recreate' }}
+        readiness_path: ${{ fromJSON(steps.params.outputs.json).readiness_path || '/' }}
+        release_snapshots: ${{ fromJSON(steps.params.outputs.json).release_snapshots || 'false' }}
+        quadlet_enabled: ${{ format('{0}', fromJSON(steps.params.outputs.json).quadlet_enabled) == 'false' && 'false' || fromJSON(steps.params.outputs.json).quadlet_enabled || 'true' }}
+        rollback_version: ${{ fromJSON(steps.params.outputs.json).rollback_version }}
         # AWS identity & SSM target
         aws_region: ${{ fromJSON(steps.params.outputs.json).aws_region }}
         aws_role_to_assume: ${{ fromJSON(steps.params.outputs.json).aws_role_to_assume }}
@@ -552,6 +583,15 @@ runs:
         install_usermin: ${{ fromJSON(steps.params.outputs.json).install_usermin }}
         debug: ${{ inputs.debug != '' && inputs.debug || fromJSON(steps.params.outputs.json).debug }}
     
+    - name: release-checkpoint
+      if: ${{ inputs.subaction == 'release-checkpoint' }}
+      id: release-checkpoint
+      uses: ./.github/actions/app/release-checkpoint
+      with:
+        version: ${{ inputs.version || fromJSON(steps.params.outputs.json).version }}
+        prod_branch: ${{ inputs.prod_branch || fromJSON(steps.params.outputs.json).prod_branch }}
+        verify_tag: ${{ format('{0}', fromJSON(steps.params.outputs.json).verify_tag) == 'false' && 'false' || fromJSON(steps.params.outputs.json).verify_tag || 'true' }}
+
     - name: extract-version
       if: ${{ inputs.subaction == 'extract-version' }}
       id: extract-version

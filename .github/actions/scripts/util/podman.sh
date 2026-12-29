@@ -5,6 +5,27 @@
 
 # Requires: validate_port_number, port_in_use, find_available_port
 
+# Resolve the same registry reference for pull, run, persistence, and pruning.
+podman_deployment_image_ref() {
+  local registry="$1" image="$2" tag="$3" digest="${4:-}"
+  if [[ -n "$digest" ]]; then
+    if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+      echo '::error::Invalid deployment image digest' >&2
+      return 1
+    fi
+    printf '%s/%s@%s\n' "$registry" "$image" "$digest"
+  else
+    printf '%s/%s:%s\n' "$registry" "$image" "$tag"
+  fi
+}
+
+podman_running_image_digest() {
+  local state
+  state=$(podman container inspect --format '{{.State.Running}} {{.ImageDigest}}' "$1" 2>/dev/null) || return 1
+  [[ "$state" =~ ^true[[:space:]](sha256:[a-f0-9]{64})$ ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
 # Resolve container port from input, Traefik label, or env fallback.
 # Resolution order:
 #   1. CONTAINER_PORT_IN (explicit workflow input) — always wins
@@ -120,7 +141,7 @@ podman_build_dns_args() {
   else
     # Always use public DNS as safe fallback - never get stranded
     [[ "$debug" == "true" ]] && echo "🧭 DNS: using public resolvers (1.1.1.1, 8.8.8.8)" >&2
-    echo "--dns=1.1.1.1" "--dns=8.8.8.8"
+    printf '%s\n' --dns=1.1.1.1 --dns=8.8.8.8
   fi
 }
 
@@ -178,6 +199,13 @@ podman_run_with_preview() {
   cmd+=("--memory=$memory_limit" "--memory-swap=$memory_limit")
   cmd+=("${dns_args[@]}" "${network_args[@]}" "${volume_args[@]}" "${extra_args[@]}" "${label_args[@]}")
   cmd+=("$image_ref")
+
+  if [[ "${RELEASE_SNAPSHOTS:-false}" == true ]]; then
+    local release_root="${RELEASE_ROOT:?Managed releases require RELEASE_ROOT}"
+    source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../app" && pwd)/release-manager.sh"
+    release_deploy "$release_root" "$env_file" "${cmd[@]}"
+    return $?
+  fi
 
   # Preview
   echo "podman run command (preview):"
