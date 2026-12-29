@@ -34,6 +34,9 @@ description: 'App dispatch: route short calls to app actions'
 # All inputs are passed through to the selected subaction
 # ============================================================================
 inputs:
+  prod_branch:
+    description: 'Release checkpoint PR target override; when omitted, accepts main or master.'
+    required: false
   # ========================================================================
   # ROUTING
   # ========================================================================
@@ -133,6 +136,9 @@ inputs:
   image_name:
     description: "Repository/name portion of the container image without tag (example: org/app)."
     required: false
+  image_digest:
+    description: 'Optional sha256 manifest digest for ssh-container-deploy.'
+    required: false
   image_tag:
     description: "Container image tag to deploy (example: v1.2.3)."
     required: false
@@ -148,6 +154,17 @@ inputs:
     required: false
   version:
     description: "Explicit version/tag to deploy (example: v1.2.3)."
+    required: false
+
+  # Docker Compose support
+  use_compose:
+    description: "When true, deploy using a compose file instead of a single container."
+    required: false
+  compose_file_name:
+    description: "Compose file in the checked-out repository to deploy (example: docker-compose.prod.yaml). Alias: compose_file."
+    required: false
+  compose_yaml_b64:
+    description: "Base64-encoded compose file content. Overrides compose_file_name."
     required: false
 
   # Runtime
@@ -264,9 +281,15 @@ inputs:
     default: 'true'
 
 outputs:
+  active_image_digest:
+    description: 'Image digest observed on the running SSH deployment.'
+    value: ${{ steps.ssh_deploy.outputs.active_image_digest }}
+  previous_image_digest:
+    description: 'Image digest observed on the previously running container, if present.'
+    value: ${{ steps.ssh_deploy.outputs.previous_image_digest }}
   version:
-    description: 'Extracted semantic version returned by extract-version.'
-    value: ${{ steps.extract-version.outputs.version }}
+    description: 'Semantic version returned by release-checkpoint or extract-version.'
+    value: ${{ steps.release-checkpoint.outputs.version || steps.extract-version.outputs.version }}
 
 runs:
   using: 'composite'
@@ -281,6 +304,7 @@ runs:
         params_json: ${{ inputs.params_json }}
 
     - name: Compute derived defaults
+      if: ${{ inputs.subaction != 'release-checkpoint' }}
       id: defaults
       uses: ./.github/actions/app/common/compute-defaults
 
@@ -288,9 +312,10 @@ runs:
       uses: ./.github/actions/common/validate-subaction
       with:
         subaction: ${{ inputs.subaction }}
-        allowed: ssh-container-deploy|doctl-container-deploy|aws-ssm-container-deploy|write-remote-env-file|extract-version
+        allowed: ssh-container-deploy|doctl-container-deploy|aws-ssm-container-deploy|write-remote-env-file|extract-version|release-checkpoint
 
     - name: Debug - Show params JSON
+      if: ${{ inputs.subaction != 'release-checkpoint' }}
       shell: bash
       run: |
         echo "Debug: params_json output"
@@ -333,6 +358,7 @@ runs:
 
    
     - name: ssh-container-deploy
+      id: ssh_deploy
       if: ${{ inputs.subaction == 'ssh-container-deploy' }}
       uses: ./.github/actions/app/ssh-container-deploy
       with:
@@ -365,8 +391,12 @@ runs:
         registry_token: ${{ inputs.registry_token != '' && inputs.registry_token || fromJSON(steps.params.outputs.json).registry_token }}
         registry_login: ${{ inputs.registry_login != '' && inputs.registry_login || fromJSON(steps.params.outputs.json).registry_login }}
         image_name: ${{ inputs.image_name != '' && inputs.image_name || fromJSON(steps.params.outputs.json).image_name || steps.defaults.outputs.image_name }}
+        image_digest: ${{ inputs.image_digest != '' && inputs.image_digest || fromJSON(steps.params.outputs.json).image_digest }}
         image_tag: ${{ inputs.image_tag != '' && inputs.image_tag || fromJSON(steps.params.outputs.json).image_tag }}
         version: ${{ inputs.version != '' && inputs.version || fromJSON(steps.params.outputs.json).version }}
+        use_compose: ${{ inputs.use_compose != '' && inputs.use_compose || fromJSON(steps.params.outputs.json).use_compose || 'false' }}
+        compose_file_name: ${{ inputs.compose_file_name != '' && inputs.compose_file_name || fromJSON(steps.params.outputs.json).compose_file_name || fromJSON(steps.params.outputs.json).compose_file || 'docker-compose.yaml' }}
+        compose_yaml_b64: ${{ inputs.compose_yaml_b64 != '' && inputs.compose_yaml_b64 || fromJSON(steps.params.outputs.json).compose_yaml_b64 }}
         app_slug: ${{ inputs.app_slug != '' && inputs.app_slug || fromJSON(steps.params.outputs.json).app_slug || steps.defaults.outputs.app_slug }}
         container_name: ${{ inputs.container_name != '' && inputs.container_name || fromJSON(steps.params.outputs.json).container_name }}
         host_port: ${{ inputs.host_port != '' && inputs.host_port || fromJSON(steps.params.outputs.json).host_port }}
@@ -553,6 +583,15 @@ runs:
         install_usermin: ${{ fromJSON(steps.params.outputs.json).install_usermin }}
         debug: ${{ inputs.debug != '' && inputs.debug || fromJSON(steps.params.outputs.json).debug }}
     
+    - name: release-checkpoint
+      if: ${{ inputs.subaction == 'release-checkpoint' }}
+      id: release-checkpoint
+      uses: ./.github/actions/app/release-checkpoint
+      with:
+        version: ${{ inputs.version || fromJSON(steps.params.outputs.json).version }}
+        prod_branch: ${{ inputs.prod_branch || fromJSON(steps.params.outputs.json).prod_branch }}
+        verify_tag: ${{ format('{0}', fromJSON(steps.params.outputs.json).verify_tag) == 'false' && 'false' || fromJSON(steps.params.outputs.json).verify_tag || 'true' }}
+
     - name: extract-version
       if: ${{ inputs.subaction == 'extract-version' }}
       id: extract-version

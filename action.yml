@@ -37,6 +37,21 @@ outputs:
   image_tag:
     description: 'Image tag (from build dispatch) - the tag used to push the Docker image'
     value: ${{ steps.bdisp.outputs.image_tag }}
+  image_digest:
+    description: 'Registry manifest digest published by build-and-push.'
+    value: ${{ steps.bdisp.outputs.image_digest }}
+  image_ref:
+    description: 'Fully qualified image reference published by build-and-push.'
+    value: ${{ steps.bdisp.outputs.image_ref }}
+  source_revision:
+    description: 'Full commit SHA checked out by build-and-push.'
+    value: ${{ steps.bdisp.outputs.source_revision }}
+  active_image_digest:
+    description: 'Image digest observed on the running SSH deployment.'
+    value: ${{ steps.appdisp.outputs.active_image_digest }}
+  previous_image_digest:
+    description: 'Image digest observed on the previously running container, if present.'
+    value: ${{ steps.appdisp.outputs.previous_image_digest }}
   deploy_enabled:
     description: 'Whether deployment is enabled (from build dispatch) - "true" or "false" based on branch rules'
     value: ${{ steps.bdisp.outputs.deploy_enabled }}
@@ -93,7 +108,7 @@ outputs:
     description: 'Previous version tag reported by compute-next - same as "last" (alias for clarity)'
     value: ${{ steps.vdisp.outputs.last }}
   version:
-    description: 'Extracted semantic version returned by extract-version.'
+    description: 'Semantic version returned by release-checkpoint or extract-version.'
     value: ${{ steps.appdisp.outputs.version }}
 
 # ============================================================================
@@ -265,6 +280,7 @@ runs:
       with:
         subaction: ${{ inputs.subaction }}
         params_json: ${{ inputs.params_json }}
+        secrets_json: ${{ inputs.secrets_json }}
 
     - name: Version dispatch
       id: vdisp

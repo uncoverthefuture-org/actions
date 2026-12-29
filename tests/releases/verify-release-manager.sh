@@ -13,14 +13,45 @@ printf '%s\n' "$*" >> "$MOCK_ROOT/calls"
 case "$1 $2" in
   'inspect traefik')
     [[ "${MOCK_NO_PROXY:-false}" != true ]] || exit 1
-    jq -n --arg dynamic "$TRAEFIK_DYNAMIC_DIR" '[{State:{Running:true},Mounts:[{Source:$dynamic,Destination:"/etc/traefik/dynamic"}],NetworkSettings:{Networks:{"traefik-network":{}}}}]';;
+    jq -n --arg dynamic "$TRAEFIK_DYNAMIC_DIR" '[{State:{Running:true},Mounts:[{Source:$dynamic,Destination:"/etc/traefik/dynamic"}],NetworkSettings:{Ports:{"80/tcp":[{HostPort:"18080"}]},Networks:{"traefik-network":{}}}}]';;
   'image inspect')
-    if [[ "$*" == *Healthcheck* ]]; then if [[ "${MOCK_NO_HEALTH:-false}" == true ]]; then echo null; else echo '{"Test":["CMD","true"]}'; fi; else printf 'sha256:%064d\n' "${MOCK_IMAGE:-1}"; fi;;
+    if [[ "$*" == *Healthcheck* ]]; then
+      if [[ "${MOCK_NO_HEALTH:-false}" == true ]]; then echo null; else echo '{"Test":["CMD","true"]}'; fi
+    else
+      printf '%064d\n' "${MOCK_IMAGE:-1}"
+    fi;;
+  'image exists') [[ -f "$MOCK_ROOT/image-${3#sha256:}" ]];;
   'container exists') [[ -f "$MOCK_ROOT/$3" ]];;
-  'save --format') while (($#)); do if [[ "$1" == --output ]]; then printf archive > "$2"; break; fi; shift; done;;
-  'load --input') test -s "$3";;
+  'container inspect')
+    image=$(cat "$MOCK_ROOT/${@: -1}")
+    case "$4" in
+      '{{.Image}}') printf '%s\n' "${image#sha256:}" ;;
+      '{{.State.Running}} {{.ImageDigest}}') printf 'true %s\n' "$image" ;;
+      *) exit 1 ;;
+    esac;;
+  'save --format')
+    archive="$5"
+    config="${@: -1}"
+    if [[ "${MOCK_ARCHIVE_CONVERT:-false}" == true ]]; then printf -v config 'sha256:%064d' 14; fi
+    stage=$(mktemp -d)
+    config_file="${config#sha256:}.json"
+    jq -n --arg config "$config_file" '[{Config:$config}]' > "$stage/manifest.json"
+    printf '%s\n' '{"config":{"Healthcheck":{"Test":["CMD","true"]}}}' > "$stage/$config_file"
+    tar -cf "$archive" -C "$stage" manifest.json "$config_file"
+    rm -rf "$stage";;
+  'load --input')
+    config=$(tar -xOf "$3" manifest.json | jq -r '.[0].Config')
+    touch "$MOCK_ROOT/image-${config%.json}";;
+  'info --format') echo false;;
   'inspect --format')
-    if [[ "${MOCK_UNHEALTHY:-false}" == true && "$(cat "$MOCK_ROOT/${@: -1}")" == *0002 ]]; then echo '{"Status":"exited"}'; else echo '{"Status":"running","Health":{"Status":"healthy"}}'; fi;;
+    image=$(cat "$MOCK_ROOT/${@: -1}")
+    if [[ "$3" == '{{json .NetworkSettings.Networks}}' ]]; then
+      jq -n --arg ip "10.90.0.$((10#${image: -2} + 10))" '{"traefik-network": {IPAddress:$ip}}'
+    elif [[ "${MOCK_UNHEALTHY:-false}" == true && "$image" == *0002 ]]; then
+      echo '{"Status":"exited"}'
+    else
+      echo '{"Status":"running","Health":{"Status":"healthy"}}'
+    fi;;
   'run -d')
     name=''; previous=''
     for arg in "$@"; do [[ "$previous" != --name ]] || name="$arg"; previous="$arg"; done
@@ -162,17 +193,29 @@ cat > "$TMP_DIR/bin/curl" <<'CURL'
 #!/usr/bin/env bash
 set -euo pipefail
 headers=''
+url="${@: -1}"
 while (($#)); do
   if [[ "$1" == --dump-header ]]; then headers="$2"; shift; fi
   shift
 done
-route="$TRAEFIK_DYNAMIC_DIR/uactions-bg-router.json"
+if [[ -z "$headers" ]]; then
+  printf 'candidate %s\n' "$url" >> "$MOCK_ROOT/calls"
+  if [[ "${MOCK_CANDIDATE_FAIL:-false}" == true && "$url" == *'10.90.0.17:'* ]]; then
+    printf 503
+  else
+    printf 200
+  fi
+  exit 0
+fi
+if [[ "$url" == http:* && "$url" != *:18080/* ]]; then exit 1; fi
+route="$TRAEFIK_DYNAMIC_DIR/uactions-bg-router.yaml"
 name=$(jq -r '.http.services["bg-router"].loadBalancer.servers[0].url' "$route")
 name=${name#http://}; name=${name%:*}
-if [[ "${MOCK_ROUTE_FAIL:-false}" == true && "$(cat "$MOCK_ROOT/$name")" == *0005 ]]; then exit 22; fi
+printf 'route %s\n' "$name" >> "$MOCK_ROOT/calls"
+if [[ "${MOCK_ROUTE_FAIL:-false}" == true && "$(cat "$MOCK_ROOT/$name")" == *0005 ]]; then printf 503; exit 0; fi
 id=$(jq -r '.http.middlewares["bg-router-release"].headers.customResponseHeaders["X-UActions-Release"]' "$route")
 printf 'HTTP/1.1 200 OK\r\nX-UActions-Release: %s\r\n' "$id" > "$headers"
-printf 'route %s\n' "$name" >> "$MOCK_ROOT/calls"
+printf 200
 CURL
 cat > "$TMP_DIR/bin/sleep" <<'SLEEP'
 #!/usr/bin/env bash
@@ -198,7 +241,7 @@ GREEN_NAME=$(jq -r .container "$BG_ROOT/releases/$GREEN/release.json")
 test "$BLUE_NAME" != "$GREEN_NAME"
 test -f "$MOCK_ROOT/$BLUE_NAME"
 test ! -f "$MOCK_ROOT/$BLUE_NAME.stopped"
-test "$(jq -r '.http.middlewares["bg-router-release"].headers.customResponseHeaders["X-UActions-Release"]' "$TRAEFIK_DYNAMIC_DIR/uactions-bg-router.json")" = "$GREEN"
+test "$(jq -r '.http.middlewares["bg-router-release"].headers.customResponseHeaders["X-UActions-Release"]' "$TRAEFIK_DYNAMIC_DIR/uactions-bg-router.yaml")" = "$GREEN"
 release_rollback "$BG_ROOT" blue
 test "$(jq -r .current "$BG_ROOT/state.json")" = "$BLUE"
 test -f "$MOCK_ROOT/$GREEN_NAME"
@@ -208,7 +251,7 @@ export MOCK_IMAGE=5 MOCK_ROUTE_FAIL=true
 if release_deploy "$BG_ROOT" "$ENV_FILE" podman run -d --name bg-app --env-file "$ENV_FILE" --network traefik-network \
   --label 'traefik.http.routers.bg-router.rule=Host("example.com")' image:broken-route; then echo 'broken public route accepted' >&2; exit 1; fi
 test "$(jq -r .current "$BG_ROOT/state.json")" = "$BLUE"
-test "$(jq -r '.http.middlewares["bg-router-release"].headers.customResponseHeaders["X-UActions-Release"]' "$TRAEFIK_DYNAMIC_DIR/uactions-bg-router.json")" = "$BLUE"
+test "$(jq -r '.http.middlewares["bg-router-release"].headers.customResponseHeaders["X-UActions-Release"]' "$TRAEFIK_DYNAMIC_DIR/uactions-bg-router.yaml")" = "$BLUE"
 if release_rollback "$BG_ROOT" broken-route; then echo 'failed blue-green release indexed' >&2; exit 1; fi
 # Published ports would collide with the live release and must be rejected.
 if release_deploy "$BG_ROOT" "$ENV_FILE" podman run -d --name bg-app -p 3000:3000 --env-file "$ENV_FILE" --network traefik-network \
@@ -235,9 +278,39 @@ test "$(jq -r .current "$BG_ROOT/state.json")" = "$THIRD_BG"
 export TRAEFIK_ENABLE_ACME=true
 release_deploy "$BG_ROOT" "$ENV_FILE" podman run -d --name bg-app --env-file "$ENV_FILE" --network traefik-network \
   --label 'traefik.http.routers.bg-router.rule=Host("example.com") || Host("www.example.com")' image:tls
-jq -e '.http.routers["bg-router"].tls.certResolver == "letsencrypt" and .http.middlewares["bg-router-redirect"].redirectScheme.scheme == "https"' "$TRAEFIK_DYNAMIC_DIR/uactions-bg-router.json" >/dev/null
+jq -e '.http.routers["bg-router"].tls.certResolver == "letsencrypt" and .http.middlewares["bg-router-redirect"].redirectScheme.scheme == "https"' "$TRAEFIK_DYNAMIC_DIR/uactions-bg-router.yaml" >/dev/null
 release_rollback "$BG_ROOT" blue
-jq -e '.http.routers["bg-router"].tls == null and .http.routers["bg-router"].entryPoints == ["web"]' "$TRAEFIK_DYNAMIC_DIR/uactions-bg-router.json" >/dev/null
+jq -e '.http.routers["bg-router"].tls == null and .http.routers["bg-router"].entryPoints == ["web"]' "$TRAEFIK_DYNAMIC_DIR/uactions-bg-router.yaml" >/dev/null
+# A candidate can pass its image HEALTHCHECK while its application endpoint
+# returns 503. Such a candidate must never reach the public router.
+export MOCK_IMAGE=7 MOCK_CANDIDATE_FAIL=true
+: > "$MOCK_ROOT/calls"
+if release_deploy "$BG_ROOT" "$ENV_FILE" podman run -d --name bg-app --env-file "$ENV_FILE" --network traefik-network \
+  --label 'traefik.http.routers.bg-router.rule=Host("example.com")' image:unready; then echo 'unready candidate accepted' >&2; exit 1; fi
+grep -Fq 'candidate http://10.90.0.17:3000/health' "$MOCK_ROOT/calls"
+! grep -q '^route ' "$MOCK_ROOT/calls"
+test "$(jq -r .current "$BG_ROOT/state.json")" = "$BLUE"
+unset MOCK_CANDIDATE_FAIL
+
+# An explicitly pinned registry image can get an archive-specific config ID.
+# Preserve that ID and the human-readable tag for a cold, offline rollback.
+export MOCK_IMAGE=8 MOCK_ARCHIVE_CONVERT=true
+printf -v registry_digest 'sha256:%064d' 99
+export UACTIONS_ROLLOUT_FILE="$TMP_DIR/rollout"
+MANAGED_RELEASE_TAG=v8 release_deploy "$BG_ROOT" "$ENV_FILE" podman run -d --name bg-app --env-file "$ENV_FILE" --network traefik-network \
+  --label 'traefik.http.routers.bg-router.rule=Host("example.com")' "image@$registry_digest"
+PINNED=$(jq -r .current "$BG_ROOT/state.json")
+pinned_snapshot="$BG_ROOT/releases/$PINNED/release.json"
+jq -e --arg ref "image@$registry_digest" '.requested_image == $ref and .tag == "v8" and .image != .source_image and (.argv | last) == .image' "$pinned_snapshot" >/dev/null
+pinned_image=$(jq -r .image "$pinned_snapshot")
+grep -Fx "active_image_digest=$pinned_image" "$UACTIONS_ROLLOUT_FILE"
+release_rollback "$BG_ROOT" blue
+rm "$MOCK_ROOT/image-${pinned_image#sha256:}"
+release_rollback "$BG_ROOT" v8
+test "$(jq -r .current "$BG_ROOT/state.json")" = "$PINNED"
+test -f "$MOCK_ROOT/image-${pinned_image#sha256:}"
+release_rollback "$BG_ROOT" blue
+unset MOCK_ARCHIVE_CONVERT UACTIONS_ROLLOUT_FILE
 if env DEPLOYMENT_STRATEGY=canary RELEASE_SNAPSHOTS=false ROLLBACK_VERSION='' GITHUB_OUTPUT="$TMP_DIR/options-output" bash "$TMP_DIR/options.sh"; then echo 'unsupported strategy accepted' >&2; exit 1; fi
 env DEPLOYMENT_STRATEGY=blue-green RELEASE_SNAPSHOTS=false ROLLBACK_VERSION='' GITHUB_OUTPUT="$TMP_DIR/options-output" bash "$TMP_DIR/options.sh"
 grep -Fxq enabled=true "$TMP_DIR/options-output"

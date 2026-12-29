@@ -3,6 +3,7 @@
 # Release records contain secrets and must stay private to the deployment user.
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/blue-green.sh"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../util" && pwd)/podman.sh"
 
 release_error() { echo "::error::$*" >&2; return 1; }
 release_valid_id() { [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$ ]]; }
@@ -51,15 +52,42 @@ release_service_stop() {
   fi
 }
 
+release_load_image() {
+  local dir="$1" expected
+  expected=$(jq -er '.image | select(test("^sha256:[a-f0-9]{64}$"))' "$dir/release.json") || return
+  if ! podman image exists "$expected"; then
+    podman load --input "$dir/image.tar" >/dev/null || return
+    podman image exists "$expected" || { release_error 'Restored archive image does not match the snapshot'; return 1; }
+  fi
+}
+
+release_active_digest() {
+  local root="$1" id name
+  [[ -f "$root/state.json" ]] || return 0
+  id=$(jq -er '.current' "$root/state.json") && release_valid_id "$id" || return 1
+  name=$(jq -er '.container' "$root/releases/$id/release.json") || return
+  podman_running_image_digest "$name"
+}
+
+release_report_rollout() {
+  local root="$1" previous="$2" active
+  [[ -n "${UACTIONS_ROLLOUT_FILE:-}" ]] || return 0
+  active=$(release_active_digest "$root" || true)
+  printf 'active_image_digest=%s\nprevious_image_digest=%s\n' "$active" "$previous" > "$UACTIONS_ROLLOUT_FILE"
+}
+
 release_start() {
-  local dir="$1" name
+  local dir="$1" name actual expected
   release_check "$dir" || return
-  podman load --input "$dir/image.tar" >/dev/null || return
+  release_load_image "$dir" || return
   release_read_argv "$dir" || return
   release_service_stop "$dir" || return
   name=$(jq -r '.container' "$dir/release.json")
   if podman container exists "$name" >/dev/null 2>&1; then podman rm --force "$name" >/dev/null || return; fi
   "${RELEASE_ARGV[@]}" >/dev/null || return
+  expected=$(jq -er '.image' "$dir/release.json") || return
+  actual=$(podman container inspect --format '{{.Image}}' "$name") || return
+  [[ "${actual#sha256:}" == "${expected#sha256:}" ]] || { release_error 'Running image does not match the snapshot'; return 1; }
   release_wait "$name"
 }
 
@@ -106,17 +134,18 @@ release_commit() {
 }
 
 release_snapshot() {
-  local root="$1" env_file="$2"; shift 2
+  local root="$1" env_file="$2" previous; shift 2
   local -a args=("$@")
-  local id dir image image_id health name='' i old_env="$env_file" arg persist=false strategy="${DEPLOYMENT_STRATEGY:-recreate}" routing='null' host_port='' mapping
+  local id dir image image_id health name='' i old_env="$env_file" arg persist=false strategy="${DEPLOYMENT_STRATEGY:-recreate}" routing='null' host_port='' mapping archive_config source_image_id tag
   [[ -f "$env_file" ]] || { release_error 'Managed releases require an environment file'; return 1; }
   id="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 6)"
   dir="$root/releases/$id"
   mkdir "$dir" || return
   image="${args[${#args[@]}-1]}"
-  image_id=$(podman image inspect --format '{{.Id}}' "$image") || return
-  [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || { release_error 'Image inspection did not return an immutable image ID'; return 1; }
-  health=$(podman image inspect --format '{{json .Config.Healthcheck}}' "$image_id") || return
+  source_image_id=$(podman image inspect --format '{{.Id}}' "$image") || return
+  source_image_id="sha256:${source_image_id#sha256:}"
+  [[ "$source_image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || { release_error 'Image inspection did not return an immutable image ID'; return 1; }
+  health=$(podman image inspect --format '{{json .Config.Healthcheck}}' "$source_image_id") || return
   printf '%s' "$health" | jq -e '.Test | type == "array" and length > 0 and .[0] != "NONE"' >/dev/null || { release_error 'Managed releases require an image-defined HEALTHCHECK before replacing traffic'; return 1; }
   cp "$env_file" "$dir/.env" || return
   # Preserve all resolved launch arguments, redirecting only the captured env file.
@@ -140,6 +169,20 @@ release_snapshot() {
       ;;
     *) release_error 'Unsupported deployment strategy'; return 1;;
   esac
+  # Preserve Docker health metadata and replay the archived config ID.
+  # The archive config can differ from the pulled image's config ID.
+  podman save --format docker-archive --output "$dir/image.tar" "$source_image_id" >/dev/null || return
+  archive_config=$(tar -xOf "$dir/image.tar" manifest.json | jq -er 'select(length == 1) | .[0].Config') || return
+  if [[ ! "$archive_config" =~ ^(blobs/sha256/)?([a-f0-9]{64})(\.json)?$ ]]; then
+    release_error 'Snapshot archive did not contain a recognized image config'; return 1
+  fi
+  image_id="sha256:${BASH_REMATCH[2]}"
+  tar -xOf "$dir/image.tar" "$archive_config" |
+    jq -e '.config.Healthcheck.Test | type == "array" and length > 0 and .[0] != "NONE"' >/dev/null || {
+      release_error 'Snapshot archive did not retain the image health check'; return 1;
+    }
+  tag="${MANAGED_RELEASE_TAG:-${image##*:}}"
+  if [[ -z "${MANAGED_RELEASE_TAG:-}" && "$image" == *@sha256:* ]]; then tag="${image##*@}"; fi
   args[${#args[@]}-1]="$image_id"
   # Never fetch a mutable tag during a replay or reboot.
   args=("${args[@]:0:${#args[@]}-1}" --pull=never "$image_id")
@@ -150,9 +193,8 @@ release_snapshot() {
     }
     persist=true
   fi
-  printf '%s\0' "${args[@]}" | jq -Rs --arg id "$id" --arg name "$name" --arg image "$image_id" --arg reference "$image" --arg tag "${image##*:}" --arg strategy "$strategy" --argjson routing "$routing" --argjson persist "$persist" --arg host_port "$host_port" \
-    '{schema:1,id:$id,host_port:$host_port,strategy:$strategy,routing:$routing,container:$name,image:$image,requested_image:$reference,tag:$tag,persist:$persist,argv:(split("\u0000")[:-1])}' > "$dir/release.json" || return
-  podman save --format oci-archive --output "$dir/image.tar" "$image_id" >/dev/null || return
+  printf '%s\0' "${args[@]}" | jq -Rs --arg id "$id" --arg name "$name" --arg image "$image_id" --arg reference "$image" --arg source_image "$source_image_id" --arg tag "$tag" --arg strategy "$strategy" --argjson routing "$routing" --argjson persist "$persist" --arg host_port "$host_port" \
+    '{schema:1,id:$id,host_port:$host_port,strategy:$strategy,routing:$routing,container:$name,image:$image,requested_image:$reference,source_image:$source_image,tag:$tag,persist:$persist,argv:(split("\u0000")[:-1])}' > "$dir/release.json" || return
   # A faithful foreground replay for systemd; no reconstruction of runtime flags.
   {
     printf '#!/usr/bin/env bash\nset -euo pipefail\n'
@@ -177,7 +219,7 @@ release_transition() {
   local root="$1" target="$2" current='' old_dir='' old_name='' target_name
   release_check "$root/releases/$target" || return
   # Load/validate before stopping the active application.
-  podman load --input "$root/releases/$target/image.tar" >/dev/null || return
+  release_load_image "$root/releases/$target" || return
   if [[ -f "$root/state.json" ]]; then
     current=$(jq -er '.current' "$root/state.json") || return
     release_valid_id "$current" || return 1
@@ -219,14 +261,16 @@ release_deploy() (
   local root="$1" env_file="$2"; shift 2
   release_lock "$root" || exit 1
   trap 'rm -rf "$root/.lock"' EXIT
+  previous=$(release_active_digest "$root" || true)
   release_snapshot "$root" "$env_file" "$@" || exit 1
-  release_transition "$root" "$(basename "$RELEASE_SNAPSHOT_DIR")"
+  release_transition "$root" "$(basename "$RELEASE_SNAPSHOT_DIR")" || exit 1
+  release_report_rollout "$root" "$previous"
 )
 
 release_rollback() (
   set -euo pipefail
   set +x
-  local root="$1" target="$2"
+  local root="$1" target="$2" previous
   release_lock "$root" || exit 1
   trap 'rm -rf "$root/.lock"' EXIT
   if [[ "$target" == previous ]]; then
@@ -239,7 +283,9 @@ release_rollback() (
     }
   fi
   release_valid_id "$target" || { release_error 'Invalid saved release reference'; exit 1; }
-  release_transition "$root" "$target"
+  previous=$(release_active_digest "$root" || true)
+  release_transition "$root" "$target" || exit 1
+  release_report_rollout "$root" "$previous"
 )
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

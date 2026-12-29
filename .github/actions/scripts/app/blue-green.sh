@@ -6,7 +6,7 @@ bluegreen_prepare() {
   local -a original=("$@")
   local i arg label rule='' network="${TRAEFIK_NETWORK_NAME:-traefik-network}" network_seen=false
   local router="${ROUTER_NAME:-}" domain="${DOMAIN:-${DOMAIN_INPUT:-${DOMAIN_DEFAULT:-}}}" port="${CONTAINER_PORT:-}"
-  local dynamic="${TRAEFIK_DYNAMIC_DIR:-$HOME/.config/traefik/dynamic}" inspect
+  local dynamic="${TRAEFIK_DYNAMIC_DIR:-$HOME/.config/traefik/dynamic}" inspect ingress_port internal_port tls
   [[ "$router" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ && "$domain" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "$port" =~ ^[0-9]+$ ]] || {
     release_error 'Blue-green requires a router name, domain and numeric container port'; return 1;
   }
@@ -53,8 +53,15 @@ bluegreen_prepare() {
   # disabled even if the image itself sets traefik.enable=true.
   BG_ARGV=("${BG_ARGV[@]:0:${#BG_ARGV[@]}-1}" --label traefik.enable=false "${BG_ARGV[${#BG_ARGV[@]}-1]}")
   BG_NAME="${base:0:55}-$id"
+  tls="${TRAEFIK_ENABLE_ACME:-true}"
+  internal_port=80
+  [[ "$tls" != true ]] || internal_port=443
+  ingress_port=$(jq -r --arg port "$internal_port/tcp" '.[0].NetworkSettings.Ports[$port][0].HostPort // empty' <<< "$inspect") || return
+  ingress_port="${ingress_port:-$internal_port}"
+  [[ "$ingress_port" =~ ^[0-9]{1,5}$ ]] && (( 10#$ingress_port > 0 && 10#$ingress_port < 65536 )) || return 1
   BG_ROUTING=$(jq -n --arg key "$router" --arg dir "$dynamic" --arg domain "$domain" --arg path "${READINESS_PATH:-/}" \
-    --argjson tls "${TRAEFIK_ENABLE_ACME:-true}" '{key:$key,directory:$dir,domain:$domain,path:$path,tls:$tls}') || return
+    --arg network "$network" --arg port "$port" --arg ingress_port "$ingress_port" --argjson tls "$tls" \
+    '{key:$key,directory:$dir,domain:$domain,path:$path,network:$network,port:$port,ingress_port:$ingress_port,tls:$tls}') || return
   BG_ROUTE=$(jq -n --arg key "$router" --arg rule "$rule" --arg name "$BG_NAME" --arg port "$port" --arg id "$id" \
     --argjson tls "${TRAEFIK_ENABLE_ACME:-true}" '
     {http:{routers:{($key):{rule:$rule,service:$key,entryPoints:[if $tls then "websecure" else "web" end],middlewares:[($key+"-release")]}},
@@ -66,7 +73,7 @@ bluegreen_prepare() {
       | .http.middlewares[$key+"-redirect"]={redirectScheme:{scheme:"https"}}
       else . end') || return
   if [[ ! -f "$root/state.json" ]]; then
-    if podman container exists "$base" >/dev/null 2>&1 || [[ -e "$dynamic/uactions-$router.json" ]]; then
+    if podman container exists "$base" >/dev/null 2>&1 || [[ -e "$dynamic/uactions-$router.yaml" || -e "$dynamic/uactions-$router.json" ]]; then
       release_error 'An unmanaged container or route already exists; migrate it explicitly before blue-green deployment'; return 1
     fi
   fi
@@ -77,25 +84,54 @@ bluegreen_publish() {
   destination=$(jq -er '.routing.directory' "$dir/release.json") || return
   key=$(jq -er '.routing.key' "$dir/release.json") || return
   temporary=$(mktemp "$destination/.uactions-$key-XXXXXXXX") || return
-  if ! cp "$dir/route.json" "$temporary" || ! chmod 600 "$temporary" || ! mv "$temporary" "$destination/uactions-$key.json"; then
+  if ! cp "$dir/route.json" "$temporary" || ! chmod 600 "$temporary" || ! mv "$temporary" "$destination/uactions-$key.yaml"; then
     rm -f "$temporary"; return 1
   fi
 }
 
+# Bypass the public router until the candidate answers on its private network.
+# Rootless Podman exposes bridge IPs inside the user's network namespace.
+bluegreen_candidate_ready() {
+  local dir="$1" name network domain path port address code attempt rootless
+  local -a probe=(curl)
+  name=$(jq -er '.container' "$dir/release.json") || return
+  network=$(jq -er '.routing.network' "$dir/release.json") || return
+  domain=$(jq -er '.routing.domain' "$dir/release.json") || return
+  path=$(jq -er '.routing.path' "$dir/release.json") || return
+  port=$(jq -er '.routing.port' "$dir/release.json") || return
+  rootless=$(podman info --format '{{.Host.Security.Rootless}}') || return
+  if [[ "$rootless" == true ]]; then probe=(podman unshare --rootless-netns curl); fi
+  for ((attempt=0; attempt<30; attempt++)); do
+    address=$(podman inspect --format '{{json .NetworkSettings.Networks}}' "$name" |
+      jq -r --arg network "$network" '.[$network] | if (.IPAddress // "") != "" then .IPAddress else .GlobalIPv6Address // empty end') || return
+    if [[ "$address" == *:* ]]; then address="[$address]"; fi
+    if [[ -n "$address" ]] &&
+      code=$("${probe[@]}" --noproxy '*' --silent --max-time 3 --output /dev/null --write-out '%{http_code}' \
+        --header "Host: $domain" "http://$address:$port$path") &&
+      [[ "$code" =~ ^2[0-9]{2}$ ]]; then
+      return 0
+    fi
+    sleep 2
+  done
+  release_error 'Candidate readiness failed before switching Traefik traffic'
+}
+
 bluegreen_verify() {
-  local dir="$1" domain path id scheme port attempt headers
+  local dir="$1" domain path id scheme port attempt headers code
   domain=$(jq -er '.routing.domain' "$dir/release.json") || return
   path=$(jq -r '.routing.path' "$dir/release.json") || return
   id=$(jq -er '.id' "$dir/release.json") || return
   scheme=http; port=80
   if [[ "$(jq -r '.routing.tls' "$dir/release.json")" == true ]]; then scheme=https; port=443; fi
+  port=$(jq -er --arg default "$port" '.routing.ingress_port // $default' "$dir/release.json") || return
   headers=$(mktemp) || return
   for ((attempt=0; attempt<30; attempt++)); do
     # Resolve directly to this host, preserve Host/SNI, validate TLS, and require
     # the release marker. A cached DNS response or the previous router cannot pass.
-    if curl --noproxy '*' --silent --show-error --fail --max-time 5 \
+    if code=$(curl --noproxy '*' --silent --show-error --max-time 5 --write-out '%{http_code}' \
       --resolve "$domain:$port:127.0.0.1" --dump-header "$headers" --output /dev/null \
-      "$scheme://$domain$path" 2>/dev/null &&
+      "$scheme://$domain:$port$path" 2>/dev/null) &&
+      [[ "$code" =~ ^2[0-9]{2}$ ]] &&
       tr -d '\r' < "$headers" | grep -Eiq "^X-UActions-Release: $id$"; then
       rm -f "$headers"; return 0
     fi
@@ -112,7 +148,10 @@ bluegreen_transition() {
   if [[ -f "$root/state.json" ]]; then
     current=$(jq -er '.current' "$root/state.json") || return
     release_valid_id "$current" || return 1
-    [[ "$current" != "$target" ]] || return 0
+    if [[ "$current" == "$target" ]]; then
+      bluegreen_candidate_ready "$target_dir" && bluegreen_verify "$target_dir"
+      return $?
+    fi
     old="$root/releases/$current"
     release_check "$old" || return
     [[ "$(jq -r '.strategy // "recreate"' "$old/release.json")" == blue-green ]] || {
@@ -127,7 +166,7 @@ bluegreen_transition() {
     last_switch=$(jq -r '.activated_at // 0 | floor' "$root/state.json") || return
   fi
   name=$(jq -er '.container' "$target_dir/release.json") || return
-  if ! release_start "$target_dir" || ! release_persist "$target_dir"; then
+  if ! release_start "$target_dir" || ! bluegreen_candidate_ready "$target_dir" || ! release_persist "$target_dir"; then
     release_service_stop "$target_dir" || true
     podman rm --force "$name" >/dev/null 2>&1 || true
     return 1
@@ -152,7 +191,7 @@ bluegreen_transition() {
       return 1
     fi
   else
-    routing=$(jq -r '.routing.directory + "/uactions-" + .routing.key + ".json"' "$target_dir/release.json") || return
+    routing=$(jq -r '.routing.directory + "/uactions-" + .routing.key + ".yaml"' "$target_dir/release.json") || return
     rm -f "$routing" || return
   fi
   release_service_stop "$target_dir" || true

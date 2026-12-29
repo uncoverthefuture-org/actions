@@ -47,6 +47,8 @@ source "${SCRIPT_DIR}/../log/logging.sh"
 source "${SCRIPT_DIR}/../util/normalize.sh"
 # shellcheck source=../util/sudo.sh
 source "${SCRIPT_DIR}/../util/sudo.sh"
+# shellcheck source=../util/podman.sh
+source "${SCRIPT_DIR}/../util/podman.sh"
 
 if [[ -n "${ROLLBACK_VERSION:-}" ]]; then
   [[ "${RELEASE_SNAPSHOTS:-false}" == true ]] || { echo '::error::Rollback requires release_snapshots=true' >&2; exit 1; }
@@ -73,6 +75,14 @@ IMAGE_REGISTRY=$(normalize_string "$IMAGE_REGISTRY_RAW" "image registry")
 IMAGE_NAME_RAW="${IMAGE_NAME:-}"
 IMAGE_NAME=$(normalize_string "$IMAGE_NAME_RAW" "image name")
 IMAGE_TAG="${IMAGE_TAG:-}"
+USE_COMPOSE="${USE_COMPOSE:-false}"
+IMAGE_DIGEST="${IMAGE_DIGEST:-}"
+if [[ "$USE_COMPOSE" == true && -n "$IMAGE_DIGEST" ]]; then
+  echo '::error::Image digest selection is only supported for single-container deployment' >&2
+  exit 1
+fi
+DEPLOY_IMAGE_REF=$(podman_deployment_image_ref "${IMAGE_REGISTRY:-ghcr.io}" "$IMAGE_NAME" "${IMAGE_TAG:-latest}" "$IMAGE_DIGEST")
+readonly DEPLOY_IMAGE_REF
 
 # --- Registry authentication --------------------------------------------------------
 REGISTRY_LOGIN="${REGISTRY_LOGIN:-false}"
@@ -141,6 +151,14 @@ CURRENT_GROUPS="${CURRENT_GROUPS:-$(id -Gn)}"
 #   SUDO_STATUS="$(detect_sudo_status "yes" "no")"
 SUDO_STATUS="$(detect_sudo_status)"
 
+PODMAN_PACKAGES="podman curl jq ca-certificates ${ADDITIONAL_PACKAGES:-}"
+if [ "$USE_COMPOSE" = "true" ]; then
+  case " $PODMAN_PACKAGES " in
+    *" podman-compose "*) ;;
+    *) PODMAN_PACKAGES="$PODMAN_PACKAGES podman-compose" ;;
+  esac
+fi
+
 echo "================================================================"
 echo "📛 Confirming podman installation..."
 echo "================================================================"
@@ -151,11 +169,15 @@ if command -v podman >/dev/null 2>&1; then
 else
   echo "❌ Podman is not installed on this host."
   echo "   This deployment requires Podman to be installed on the remote host."
+  if [ "${INSTALL_PODMAN:-true}" != "true" ]; then
+    echo "::error::Podman is missing and install_podman is disabled. Install Podman on the host or set install_podman=true." >&2
+    exit 1
+  fi
   if [[ "${SUDO_STATUS:-available}" == "unavailable" ]]; then
     echo "Detected: user=$(id -un); sudo(non-interactive)=${SUDO_STATUS}" >&2
     echo 'Install manually as root then re-run:' >&2
     echo '  sudo apt-get update -y --allow-releaseinfo-change' >&2
-    echo '  sudo apt-get install -y podman curl jq ca-certificates' >&2
+    echo "  sudo apt-get install -y $PODMAN_PACKAGES" >&2
     echo 'Or re-run this action with a user that can install packages non-interactively.' >&2
     exit 1
   else
@@ -170,14 +192,35 @@ else
       exit 1
     fi
 
-    echo "   Running (sudo apt-get install -y podman curl jq ca-certificates)"
-    if sudo apt-get install -y podman curl jq ca-certificates; then
+    echo "   Running (sudo apt-get install -y $PODMAN_PACKAGES)"
+    if sudo apt-get install -y $PODMAN_PACKAGES; then
       echo "   ✅ Podman and dependencies installed"
     else
-      echo "::error::apt-get install podman curl jq ca-certificates failed" >&2
+      echo "::error::apt-get install $PODMAN_PACKAGES failed" >&2
       exit 1
     fi
   fi
+fi
+
+# Compose mode needs podman-compose before deploy-container.sh checks for it.
+# Install it now if Podman was already present and the package is missing.
+if [ "$USE_COMPOSE" = "true" ] && ! command -v podman-compose >/dev/null 2>&1; then
+  echo "================================================================"
+  echo "📦 Installing podman-compose (required for compose mode)..."
+  echo "================================================================"
+  if [[ "${SUDO_STATUS:-available}" == "unavailable" ]]; then
+    echo "::error::podman-compose is required when use_compose=true but is missing, and passwordless sudo is unavailable. Install it manually with: sudo apt-get install -y podman-compose" >&2
+    exit 1
+  fi
+  if ! sudo apt-get update -y --allow-releaseinfo-change; then
+    echo "::error::apt-get update failed while installing podman-compose" >&2
+    exit 1
+  fi
+  if ! sudo apt-get install -y podman-compose; then
+    echo "::error::Failed to install podman-compose. Install it manually with: sudo apt-get install -y podman-compose" >&2
+    exit 1
+  fi
+  echo "   ✅ podman-compose installed"
 fi
 
 # --- Install Portainer (after Traefik ensure) ---------------------------------------
@@ -267,6 +310,7 @@ export REMOTE_ENV_FILE="${REMOTE_ENV_FILE:-$ENV_FILE}"
 export IMAGE_REGISTRY
 export IMAGE_NAME
 export IMAGE_TAG
+export IMAGE_DIGEST
 export REGISTRY_LOGIN
 
 # Set registry credentials based on registry type
@@ -562,7 +606,11 @@ echo "🚀 Executing deployment script..."
 echo "================================================================"
 echo "  Script: $HOME/uactions/scripts/app/deploy-container.sh"
 echo "  App: $APP_SLUG"
-echo "  Image: $IMAGE_REGISTRY/$IMAGE_NAME:$IMAGE_TAG"
+if [ "$USE_COMPOSE" = "true" ]; then
+  echo "  Mode: docker-compose (${COMPOSE_FILE_NAME:-docker-compose.yaml})"
+else
+  echo "  Image: $DEPLOY_IMAGE_REF"
+fi
 echo "  Traefik: $TRAEFIK_ENABLED"
 echo "  Env Directory: ${REMOTE_ENV_DIR:-'(not set)'}"
 echo "  Env File: ${REMOTE_ENV_FILE:-'(not set)'}"
@@ -594,6 +642,11 @@ export REMOTE_ENV_FILE
 export ENV_FILE_PATH_BASE
 export TRAEFIK_ENABLED
 export TRAEFIK_NETWORK_NAME
+export USE_COMPOSE="${USE_COMPOSE:-false}"
+export COMPOSE_FILE_NAME="${COMPOSE_FILE_NAME:-docker-compose.yaml}"
+export COMPOSE_YAML_B64="${COMPOSE_YAML_B64:-}"
+export COMPOSE_DEPLOY_DIR="${COMPOSE_DEPLOY_DIR:-}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-}"
 
 "$HOME/uactions/scripts/app/deploy-container.sh"
 
@@ -618,9 +671,11 @@ if [ -z "$CONTAINER_NAME_FOR_PRUNE" ]; then
 fi
 
 # Compute image ref for preservation during pruning
-IMAGE_REF_FOR_PRUNE="${IMAGE_REGISTRY:+$IMAGE_REGISTRY/}${IMAGE_NAME}:${IMAGE_TAG}"
+IMAGE_REF_FOR_PRUNE="$DEPLOY_IMAGE_REF"
 
-if [[ "$PODMAN_PRUNE_ENABLED" == true && "${RELEASE_SNAPSHOTS:-false}" != true ]]; then
+if [[ "${USE_COMPOSE:-false}" == true ]]; then
+  echo "::notice::Compose mode: skipping Podman prune so compose services and images are left untouched." >&2
+elif [[ "$PODMAN_PRUNE_ENABLED" == true && "${RELEASE_SNAPSHOTS:-false}" != true ]]; then
   if [ -f "$HOME/uactions/scripts/infra/prune-podman-storage.sh" ]; then
     echo "================================================================"
     echo "🧹 Running Podman storage cleanup"
