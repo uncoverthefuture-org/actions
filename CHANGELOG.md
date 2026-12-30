@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.14.0](https://github.com/uncoverthefuture-org/actions/compare/v1.13.0...v1.14.0) (2026-12-30)
+
+
+### Features
+
+* expose public HTTPS smoke check as a subaction ([007e816](https://github.com/uncoverthefuture-org/actions/commit/007e816403dfee42479886704c027e47b3ccfa8b))
+
+
+### Bug Fixes
+
+* refresh bundled routes for standalone smoke checks ([04b633b](https://github.com/uncoverthefuture-org/actions/commit/04b633bdbbd0e2c08bafb3a33dce67208594d348))
+
 ## [1.13.0](https://github.com/uncoverthefuture-org/actions/compare/v1.12.0...v1.13.0) (2026-12-29)
 
 
