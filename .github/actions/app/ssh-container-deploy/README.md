@@ -167,7 +167,7 @@ continues to govern the traffic switch.
 - uses: uncoverthefuture-org/actions@v1
   with:
     subaction: ssh-container-deploy
-    smoke_auth_header: ${{ format('Authorization: Bearer {0}', secrets.SMOKE_BEARER_TOKEN) }}
+    smoke_auth_header: "${{ format('Authorization: Bearer {0}', secrets.SMOKE_BEARER_TOKEN) }}"
     params_json: |
       {
         "smoke_url": "https://api.example.com/api/status",
@@ -177,6 +177,8 @@ continues to govern the traffic switch.
 
 Add your normal deployment parameters to the same `params_json` object.
 The expected status defaults to `200`. Omit `smoke_auth_header` for a public
-endpoint that requires no credentials. Supply credentials through the dedicated
-input and keep them out of the URL and `params_json`. The request has a
+endpoint that requires no credentials. Pass the full header through the
+dedicated `with.smoke_auth_header` input.
+You can also set that input directly from a GitHub secret containing the full
+header. Keep credentials out of the URL and `params_json`. The request has a
 15-second timeout and checks the response directly without following redirects.

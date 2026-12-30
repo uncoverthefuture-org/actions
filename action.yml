@@ -148,6 +148,15 @@ inputs:
       Example: { "ssh_host": "example.com", "ssh_key": "...", "env_name": "production" }
       See the specific action's README for its parameters.
     required: false
+  url:
+    description: 'HTTPS endpoint for the standalone smoke-check subaction.'
+    required: false
+  expected_status:
+    description: 'Expected HTTP status for smoke-check. Defaults to 200.'
+    required: false
+  auth_header:
+    description: 'Optional secret HTTP header for smoke-check.'
+    required: false
   smoke_auth_header:
     description: 'Optional secret HTTP header for the SSH deployment smoke check.'
     required: false
@@ -184,7 +193,7 @@ runs:
     # ========================================================================
     # Copy all actions from this repository into the workflow's .github/actions
     # This ensures they're available for the dispatcher steps.
-    # Only copies if not already present (idempotent).
+    # The standalone smoke check uses this version even after an older deployment action.
     #
     # VARIABLES:
     # - GITHUB_ACTION_PATH: Automatically set by GitHub Actions to the path of this action
@@ -192,12 +201,17 @@ runs:
     # ========================================================================
     - name: Prepare bundled actions
       shell: bash
+      env:
+        SUBACTION: ${{ inputs.subaction }}
       run: |
         set -euo pipefail
+        source_dir="$GITHUB_ACTION_PATH/.github/actions"
         dest=".github/actions"
-        if [ ! -d "$dest/common/route-category" ]; then
+        if [[ "$SUBACTION" == smoke-check || ! -d "$dest/common/route-category" ]]; then
           mkdir -p "$dest"
-          cp -a "$GITHUB_ACTION_PATH/.github/actions/." "$dest/"
+          if [[ ! "$source_dir" -ef "$dest" ]]; then
+            cp -a "$source_dir/." "$dest/"
+          fi
         fi
 
     # ========================================================================
@@ -288,6 +302,9 @@ runs:
         params_json: ${{ inputs.params_json }}
         secrets_json: ${{ inputs.secrets_json }}
         smoke_auth_header: ${{ inputs.smoke_auth_header }}
+        url: ${{ inputs.url }}
+        expected_status: ${{ inputs.expected_status }}
+        auth_header: ${{ inputs.auth_header }}
 
     - name: Version dispatch
       id: vdisp
@@ -312,9 +329,12 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        source_dir="$GITHUB_ACTION_PATH/.github/actions"
         dest=".github/actions"
         mkdir -p "$dest"
-        cp -a "$GITHUB_ACTION_PATH/.github/actions/." "$dest/"
+        if [[ ! "$source_dir" -ef "$dest" ]]; then
+          cp -a "$source_dir/." "$dest/"
+        fi
 
     # ========================================================================
     # STEP 6: Operation Summary

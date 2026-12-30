@@ -214,3 +214,33 @@ jobs:
 
       - name: Verify omitted flags preserve the deployment path
         run: test -f "$RUNNER_TEMP/ssh-probe-called"
+
+      - name: Stub the HTTPS request for the standalone smoke check
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke-bin"
+          cat > "$RUNNER_TEMP/smoke-bin/curl" <<'MOCK'
+          #!/usr/bin/env bash
+          set -eu
+          [[ " $* " == *" --url https://example.invalid/status "* ]]
+          [[ " $* " == *" --header @- "* ]]
+          [[ " $* " != *"fixture-token"* ]]
+          IFS= read -r header
+          [[ "$header" == 'Authorization: Bearer fixture-token' ]]
+          printf '204'
+          MOCK
+          chmod +x "$RUNNER_TEMP/smoke-bin/curl"
+          echo "$RUNNER_TEMP/smoke-bin" >> "$GITHUB_PATH"
+
+      - name: Simulate bundled routes from an earlier Uncover version
+        run: |
+          route_file=.github/actions/common/route-category/routes.json
+          jq '.app -= ["smoke-check"]' "$route_file" > "$RUNNER_TEMP/older-uncover-routes.json"
+          cp "$RUNNER_TEMP/older-uncover-routes.json" "$route_file"
+
+      - name: Run the standalone smoke check through the public action
+        uses: ./uncover-action
+        with:
+          subaction: smoke-check
+          url: https://example.invalid/status
+          expected_status: '204'
+          auth_header: 'Authorization: Bearer fixture-token'
