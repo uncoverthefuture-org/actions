@@ -231,6 +231,12 @@ jobs:
           chmod +x "$RUNNER_TEMP/smoke-bin/curl"
           echo "$RUNNER_TEMP/smoke-bin" >> "$GITHUB_PATH"
 
+      - name: Simulate bundled routes from an earlier Uncover version
+        run: |
+          route_file=.github/actions/common/route-category/routes.json
+          jq '.app -= ["smoke-check"]' "$route_file" > "$RUNNER_TEMP/older-uncover-routes.json"
+          cp "$RUNNER_TEMP/older-uncover-routes.json" "$route_file"
+
       - name: Run the standalone smoke check through the public action
         uses: ./uncover-action
         with:
