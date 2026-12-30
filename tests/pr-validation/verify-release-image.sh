@@ -181,21 +181,21 @@ grep -Fxq superseded=false "$GITHUB_OUTPUT"
 
 echo 'Release image selection, rollout validation, and superseded push checks passed'
 
-extract_step "$ssh_action" 'Validate public smoke check' "$fixture/smoke-inputs.sh"
-extract_step "$ssh_action" 'Run public HTTPS smoke check' "$fixture/smoke-request.sh"
+smoke_check="$root/.github/actions/scripts/util/smoke-check.sh"
 grep -A1 '^    - name: Run public HTTPS smoke check$' "$ssh_action" |
   grep -Fq "steps.freshness.outputs.superseded == 'false' && inputs.smoke_url != ''"
 
 export SMOKE_URL=https://api.example.test/status SMOKE_EXPECTED_STATUS=200 SMOKE_AUTH_HEADER=''
-bash -e "$fixture/smoke-inputs.sh"
-SMOKE_URL=https://api.example.test:8443/status bash -e "$fixture/smoke-inputs.sh"
-SMOKE_URL='https://[2001:db8::1]:8443/status' bash -e "$fixture/smoke-inputs.sh"
-reject env SMOKE_URL=https://: bash -e "$fixture/smoke-inputs.sh"
-reject env SMOKE_URL=https://api.example.test:65536/status bash -e "$fixture/smoke-inputs.sh"
-reject env SMOKE_URL=http://api.example.test/status bash -e "$fixture/smoke-inputs.sh"
-reject env SMOKE_URL=https://user:pass@api.example.test/status bash -e "$fixture/smoke-inputs.sh"
-reject env SMOKE_EXPECTED_STATUS=999 bash -e "$fixture/smoke-inputs.sh"
-reject env SMOKE_AUTH_HEADER=$'Authorization: Bearer fixture\nX-Extra: value' bash -e "$fixture/smoke-inputs.sh"
+bash -e "$smoke_check" validate
+SMOKE_URL=https://api.example.test:8443/status bash -e "$smoke_check" validate
+SMOKE_URL='https://[2001:db8::1]:8443/status' bash -e "$smoke_check" validate
+reject env SMOKE_URL= bash -e "$smoke_check"
+reject env SMOKE_URL=https://: bash -e "$smoke_check" validate
+reject env SMOKE_URL=https://api.example.test:65536/status bash -e "$smoke_check" validate
+reject env SMOKE_URL=http://api.example.test/status bash -e "$smoke_check" validate
+reject env SMOKE_URL=https://user:pass@api.example.test/status bash -e "$smoke_check" validate
+reject env SMOKE_EXPECTED_STATUS=999 bash -e "$smoke_check" validate
+reject env SMOKE_AUTH_HEADER=$'Authorization: Bearer fixture\nX-Extra: value' bash -e "$smoke_check" validate
 
 cat > "$fixture/curl" <<'MOCK'
 #!/usr/bin/env bash
@@ -218,15 +218,15 @@ exit "${MOCK_CURL_EXIT:-0}"
 MOCK
 chmod +x "$fixture/curl"
 
-bash -e "$fixture/smoke-request.sh"
-SMOKE_AUTH_HEADER='Authorization: Bearer fixture' bash -e "$fixture/smoke-inputs.sh"
-SMOKE_AUTH_HEADER='Authorization: Bearer fixture' SMOKE_EXPECTED_STATUS=204 MOCK_HTTP_STATUS=204 bash -e "$fixture/smoke-request.sh"
-reject env SMOKE_AUTH_HEADER='Authorization: Bearer fixture' MOCK_HTTP_STATUS=302 bash -e "$fixture/smoke-request.sh"
+bash -e "$smoke_check"
+SMOKE_AUTH_HEADER='Authorization: Bearer fixture' bash -e "$smoke_check" validate
+SMOKE_AUTH_HEADER='Authorization: Bearer fixture' SMOKE_EXPECTED_STATUS=204 MOCK_HTTP_STATUS=204 bash -e "$smoke_check"
+reject env SMOKE_AUTH_HEADER='Authorization: Bearer fixture' MOCK_HTTP_STATUS=302 bash -e "$smoke_check"
 grep -q 'expected HTTP 200 and received HTTP 302' "$fixture/rejected.log"
 if grep -q 'Bearer fixture' "$fixture/rejected.log"; then
   exit 1
 fi
-reject env MOCK_CURL_EXIT=28 bash -e "$fixture/smoke-request.sh"
+reject env MOCK_CURL_EXIT=28 bash -e "$smoke_check"
 grep -q 'could not complete the request' "$fixture/rejected.log"
 
 echo 'Public HTTPS smoke checks passed'

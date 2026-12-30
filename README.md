@@ -44,6 +44,12 @@ Run the [Podman and Traefik runtime check](tests/releases/verify-blue-green-runt
 in a disposable Linux environment to verify digest pinning, candidate readiness,
 and rollback with the registry offline.
 
+## Public HTTPS smoke check
+
+Use `subaction: smoke-check` to verify the HTTP response of a deployed endpoint
+from the GitHub Actions runner. See [Public HTTPS smoke check](.github/actions/app/smoke-check/README.md)
+for the inputs and optional authentication.
+
 ## Release version checkpoint
 
 Use `subaction: release-checkpoint` to resolve and validate a deployment version

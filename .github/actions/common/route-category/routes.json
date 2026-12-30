@@ -32,7 +32,8 @@
     "aws-ssm-container-deploy",
     "write-remote-env-file",
     "extract-version",
-    "release-checkpoint"
+    "release-checkpoint",
+    "smoke-check"
   ],
   "version": [
     "compute-next",

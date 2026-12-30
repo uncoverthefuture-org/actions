@@ -143,6 +143,15 @@ inputs:
     required: false
   validate_network_inputs:
     required: false
+  url:
+    description: 'HTTPS endpoint for smoke-check.'
+    required: false
+  expected_status:
+    description: 'Expected HTTP status for smoke-check.'
+    required: false
+  auth_header:
+    description: 'Optional secret HTTP header for smoke-check.'
+    required: false
   smoke_url:
     description: 'Public HTTPS URL to check after deployment.'
     required: false
@@ -325,7 +334,7 @@ runs:
         params_json: ${{ inputs.params_json }}
 
     - name: Compute derived defaults
-      if: ${{ inputs.subaction != 'release-checkpoint' }}
+      if: ${{ inputs.subaction != 'release-checkpoint' && inputs.subaction != 'smoke-check' }}
       id: defaults
       uses: ./.github/actions/app/common/compute-defaults
 
@@ -333,7 +342,7 @@ runs:
       uses: ./.github/actions/common/validate-subaction
       with:
         subaction: ${{ inputs.subaction }}
-        allowed: ssh-container-deploy|doctl-container-deploy|aws-ssm-container-deploy|write-remote-env-file|extract-version|release-checkpoint
+        allowed: ssh-container-deploy|doctl-container-deploy|aws-ssm-container-deploy|write-remote-env-file|extract-version|release-checkpoint|smoke-check
 
     - name: Validate base SSH for app subactions
       if: ${{ inputs.subaction == 'write-remote-env-file' || inputs.subaction == 'ssh-container-deploy' || inputs.subaction == 'doctl-container-deploy' }}
@@ -605,6 +614,14 @@ runs:
         install_usermin: ${{ fromJSON(steps.params.outputs.json).install_usermin }}
         debug: ${{ inputs.debug != '' && inputs.debug || fromJSON(steps.params.outputs.json).debug }}
     
+    - name: smoke-check
+      if: ${{ inputs.subaction == 'smoke-check' }}
+      uses: ./.github/actions/app/smoke-check
+      with:
+        url: ${{ inputs.url }}
+        expected_status: ${{ inputs.expected_status || '200' }}
+        auth_header: ${{ inputs.auth_header }}
+
     - name: release-checkpoint
       if: ${{ inputs.subaction == 'release-checkpoint' }}
       id: release-checkpoint

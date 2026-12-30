@@ -148,6 +148,15 @@ inputs:
       Example: { "ssh_host": "example.com", "ssh_key": "...", "env_name": "production" }
       See the specific action's README for its parameters.
     required: false
+  url:
+    description: 'HTTPS endpoint for the standalone smoke-check subaction.'
+    required: false
+  expected_status:
+    description: 'Expected HTTP status for smoke-check. Defaults to 200.'
+    required: false
+  auth_header:
+    description: 'Optional secret HTTP header for smoke-check.'
+    required: false
   smoke_auth_header:
     description: 'Optional secret HTTP header for the SSH deployment smoke check.'
     required: false
@@ -288,6 +297,9 @@ runs:
         params_json: ${{ inputs.params_json }}
         secrets_json: ${{ inputs.secrets_json }}
         smoke_auth_header: ${{ inputs.smoke_auth_header }}
+        url: ${{ inputs.url }}
+        expected_status: ${{ inputs.expected_status }}
+        auth_header: ${{ inputs.auth_header }}
 
     - name: Version dispatch
       id: vdisp

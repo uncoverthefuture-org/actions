@@ -1,0 +1,22 @@
+name: Public HTTPS smoke check
+description: Send a GET and require the expected HTTP status.
+inputs:
+  url:
+    description: HTTPS endpoint to check.
+    required: true
+  expected_status:
+    description: Exact HTTP status required by the smoke check.
+    default: '200'
+  auth_header:
+    description: Optional secret HTTP header with its name and value.
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Check public HTTPS response
+      shell: bash
+      env:
+        SMOKE_URL: ${{ inputs.url }}
+        SMOKE_EXPECTED_STATUS: ${{ inputs.expected_status }}
+        SMOKE_AUTH_HEADER: ${{ inputs.auth_header }}
+      run: bash "$GITHUB_ACTION_PATH/../../scripts/util/smoke-check.sh"
