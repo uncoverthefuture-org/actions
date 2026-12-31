@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.1.0](https://github.com/uncoverthefuture-org/actions/compare/v2.0.0...v2.1.0) (2026-12-31)
+
+
+### Features
+
+* support BuildKit secrets in secrets_json ([625fbef](https://github.com/uncoverthefuture-org/actions/commit/625fbefc8b51cdd974f774e878da7da24a488cdd))
+* support BuildKit secrets in secrets_json ([2fcce7a](https://github.com/uncoverthefuture-org/actions/commit/2fcce7acc48b2b1857e6363d70903767e7d9adc7))
+
 ## [2.0.0](https://github.com/uncoverthefuture-org/actions/compare/v1.16.0...v2.0.0) (2026-12-31)
 
 
