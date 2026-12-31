@@ -1,0 +1,31 @@
+name: 'build: register-release-image'
+description: 'Attach the digest of an existing image to its published GitHub release.'
+
+inputs:
+  version:
+    description: 'Published GitHub release tag.'
+    required: true
+  image_ref:
+    description: 'Digest-pinned image reference returned by build-and-push.'
+    required: true
+  source_revision:
+    description: 'Source commit returned by build-and-push.'
+    required: true
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Register release image digest
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ inputs.version }}
+        IMAGE_REF: ${{ inputs.image_ref }}
+        SOURCE_REVISION: ${{ inputs.source_revision }}
+      run: |
+        if [[ ! "$IMAGE_REF" =~ ^[^@[:space:]]+/[^@[:space:]]+@sha256:[a-f0-9]{64}$ ]]; then
+          echo '::error::Expected a digest-pinned image reference from build-and-push'
+          exit 1
+        fi
+        bash "$GITHUB_ACTION_PATH/../../scripts/util/release-image.sh" save \
+          "$VERSION" "${IMAGE_REF%@*}" "$SOURCE_REVISION" "${IMAGE_REF##*@}"
