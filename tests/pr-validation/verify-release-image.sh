@@ -117,6 +117,18 @@ extract_step() {
 
 ssh_action="$root/.github/actions/app/ssh-container-deploy/action.yml"
 build_action="$root/.github/actions/build/build-and-push/action.yml"
+record_action="$root/.github/actions/build/register-release-image"
+extract_step "$record_action/action.yml" 'Register release image digest' "$fixture/record-image.sh"
+record_image=ghcr.io/team/recorded
+export VERSION="$version" SOURCE_REVISION="$RELEASE_SHA"
+export GITHUB_ACTION_PATH="$record_action" IMAGE_REF="$record_image@$FIRST_DIGEST"
+bash -e "$fixture/record-image.sh"
+bash -e "$fixture/record-image.sh"
+test "$(bash "$helper" resolve "$version" "$record_image")" = "$FIRST_DIGEST"
+reject env IMAGE_REF="$record_image:latest" bash -e "$fixture/record-image.sh"
+reject env SOURCE_REVISION="$NEW_SHA" bash -e "$fixture/record-image.sh"
+unset VERSION SOURCE_REVISION GITHUB_ACTION_PATH IMAGE_REF
+
 extract_step "$ssh_action" 'Check branch freshness' "$fixture/freshness.sh"
 extract_step "$ssh_action" 'Validate immutable image selection' "$fixture/deploy-mode.sh"
 extract_step "$ssh_action" 'Validate rollout configuration' "$fixture/rollout-config.sh"

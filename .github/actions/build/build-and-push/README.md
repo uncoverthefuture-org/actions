@@ -58,6 +58,13 @@ the deployment action after approval.
 
 ### Save the digest automatically by release version
 
+If the image was built and pushed before the tag existed, call
+`register-release-image` after publishing the GitHub release. Pass the release tag
+as `version` and the `image_ref` and `source_revision` outputs from
+`build-and-push` in `params_json`. This records the existing digest after
+verifying the tag points to that commit. The recording job requires
+`contents: write`.
+
 Set `release_image: true` and pass the published GitHub release tag as
 `version`.
 Uncover checks out that tag's commit unless `source_ref` is set. If you pass

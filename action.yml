@@ -193,7 +193,7 @@ runs:
     # ========================================================================
     # Copy all actions from this repository into the workflow's .github/actions
     # This ensures they're available for the dispatcher steps.
-    # Standalone release and smoke checks use this version even after an older action.
+    # Standalone operations use this version even after an older action.
     #
     # VARIABLES:
     # - GITHUB_ACTION_PATH: Automatically set by GitHub Actions to the path of this action
@@ -207,7 +207,7 @@ runs:
         set -euo pipefail
         source_dir="$GITHUB_ACTION_PATH/.github/actions"
         dest=".github/actions"
-        if [[ "$SUBACTION" == smoke-check || "$SUBACTION" == publish-release || ! -d "$dest/common/route-category" ]]; then
+        if [[ "$SUBACTION" == smoke-check || "$SUBACTION" == register-release-image || "$SUBACTION" == publish-release || ! -d "$dest/common/route-category" ]]; then
           mkdir -p "$dest"
           if [[ ! "$source_dir" -ef "$dest" ]]; then
             cp -a "$source_dir/." "$dest/"

@@ -18,6 +18,7 @@
 #
 # SUPPORTED SUBACTIONS:
 # - build-and-push: Build and push Docker image to registry
+# - register-release-image: Register a built image on a published GitHub release
 # - publish-release: Record a built image and publish a draft GitHub release
 #
 # REFERENCE: See docs/ARCHITECTURE.md for dispatcher pattern explanation
@@ -36,7 +37,7 @@ inputs:
   # ROUTING
   # ========================================================================
   subaction:
-    description: "Subaction to route to. Required: build-and-push or publish-release."
+    description: "Subaction to route to: build-and-push, register-release-image, or publish-release."
     required: true
   params_json:
     description: "JSON blob of parameters to pass to the selected subaction. Optional. Example: {\"image_name\": \"myorg/myapp\"}"
@@ -103,7 +104,7 @@ runs:
       with:
         params_json: ${{ inputs.params_json }}
     - name: Validate build subaction
-      if: ${{ inputs.subaction != 'build-and-push' && inputs.subaction != 'publish-release' }}
+      if: ${{ inputs.subaction != 'build-and-push' && inputs.subaction != 'publish-release' && inputs.subaction != 'register-release-image' }}
       shell: bash
       run: |
         echo '::error::Unsupported build subaction'
@@ -142,6 +143,14 @@ runs:
         source_ref: ${{ inputs.source_ref != '' && inputs.source_ref || fromJSON(steps.pjson.outputs.json).source_ref }}
         version: ${{ inputs.version != '' && inputs.version || fromJSON(steps.pjson.outputs.json).version }}
         secrets_json: ${{ inputs.secrets_json }}
+
+    - name: register-release-image
+      if: ${{ inputs.subaction == 'register-release-image' }}
+      uses: ./.github/actions/build/register-release-image
+      with:
+        version: ${{ fromJSON(steps.pjson.outputs.json).version }}
+        image_ref: ${{ fromJSON(steps.pjson.outputs.json).image_ref }}
+        source_revision: ${{ fromJSON(steps.pjson.outputs.json).source_revision }}
 
     - name: publish-release
       if: ${{ inputs.subaction == 'publish-release' }}
