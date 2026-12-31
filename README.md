@@ -1,225 +1,133 @@
-# UActions - Local Container Deployment
+# Uncover Actions
 
-A lightweight, local container deployment system powered by Podman and Traefik. Can be used locally or deployed to remote servers via SSH.
+Build container images in GitHub Actions and deploy them to Linux servers with Podman and Traefik. Uncover helps teams ship a single service or several apps from a monorepo using the same workflow. Use the included `uactions` CLI to run projects locally with their own development domains.
 
-## Features
+## Choose your setup
 
-- **Local Domain Routing** - Deploy apps to custom local domains (e.g., `tea.sirdavis99.pc`)
-- **Automatic Container Management** - Podman containers with automatic builds
-- **Traefik Integration** - Built-in reverse proxy with Let's Encrypt support
-- **File Watching** - Auto-deploy when you add new artifacts
-- **GitHub PR Creation** - Automatically create PRs with Dockerfile
-- **Two Modes**: Local (Podman on localhost) or Remote (SSH to server)
-- **Lightweight** - Minimal resource usage, designed for local development and CI/CD
+- [Deploy from GitHub Actions](#quickstart-with-github-actions) to build a container image and ship it to a Linux server.
+- [Run locally with UActions](#local-quickstart-with-uactions) to serve a project on your machine at a development domain.
 
-## Deployment strategies
+## How deployments work
 
-The `ssh-container-deploy`, `doctl-container-deploy`, and
-`aws-ssm-container-deploy` actions support these `params_json` options:
+Your workflow builds an image from the selected commit and publishes it to a registry. Uncover returns the image digest so the deployment pulls the exact image that was built. On the server, Podman runs the container and Traefik routes requests to its domain. GitHub Environments hold target-specific domains, settings, and credentials.
 
-- `deployment_strategy: "recreate"` (default): replace the running container.
-  Add `release_snapshots: "true"` to preserve the image, environment file, and
-  launch settings for health-gated deployment and rollback.
-- `deployment_strategy: "blue-green"`: automatically enable snapshots, start a
-  candidate. Require both its container health check and a successful HTTP
-  response on `readiness_path` (default `/`) over the private network before
-  switching Traefik traffic. Verify the same path and release identity through
-  Traefik after the switch. Restore the previous route if verification fails and
-  keep the previous version running as standby.
-- `rollback_version: "v1.2.3"` or `"previous"`: restore a successfully activated
-  snapshot for the same server, deployment account, app, and environment.
-  Enable snapshots or select blue-green when requesting rollback. To roll back
-  a digest-pinned deployment by version, pass the release `version` with its
-  digest when deploying. Rollback uses the verified local archive rather than
-  looking up the version again in the registry.
+The build and deploy steps can run together or in separate workflows. Use SSH for a Linux host you manage, DigitalOcean for a Droplet, or AWS Systems Manager for a managed instance. [SSH deployment](.github/actions/app/ssh-container-deploy/README.md) · [DigitalOcean deployment](.github/actions/app/doctl-container-deploy/README.md) · [AWS SSM deployment](.github/actions/app/aws-ssm-container-deploy/README.md)
 
-Managed releases require an image-defined `HEALTHCHECK`. Blue-green also requires
-Traefik on the shared Podman network with its dynamic file provider configured;
-existing proxies may need a maintenance update using the setup scripts first.
-Default persistence requires a systemd user manager; set `quadlet_enabled: "false"`
-for ephemeral deployments. Snapshots remain on the server; external volume data
-and database changes are not restored. Compose, rolling, and canary are unsupported.
+## Quickstart with GitHub Actions
 
-Run the [Podman and Traefik runtime check](tests/releases/verify-blue-green-runtime.sh)
-in a disposable Linux environment to verify digest pinning, candidate readiness,
-and rollback with the registry offline.
+Start with a repository that has a root `Dockerfile` and a Linux host with Podman and Traefik configured for the deployment user. Point your app’s DNS record at the host. In the repository’s `staging` GitHub Environment, add `SERVER_HOST`, `SERVER_USER`, and `SERVER_SSH_KEY` as secrets, plus `DOMAIN` and `CONTAINER_PORT` as variables. Set the port to the one the app listens on inside the container.
 
-## Public HTTPS smoke check
+Save this as `.github/workflows/deploy.yml` and run **Deploy app** from GitHub Actions. The example publishes to GitHub Container Registry and enables registry login on the host. For a private image, ensure the workflow token has access to the package.
 
-Use `subaction: smoke-check` to verify the HTTP response of a deployed endpoint
-from the GitHub Actions runner. See [Public HTTPS smoke check](.github/actions/app/smoke-check/README.md)
-for the inputs and optional authentication.
+```yaml
+name: Deploy app
 
-## Release version checkpoint
+on:
+  workflow_dispatch:
 
-Use `subaction: release-checkpoint` to resolve and validate a deployment version
-from an explicit input, published release, tag push, or merged release PR.
-It rejects unrelated or ambiguous PR context. Existing workflows can keep using
-`extract-version` with its original behavior.
-Configure `prod_branch` when releases target a branch other than
-main or master.
+permissions:
+  contents: read
+  packages: write
 
-See [Release Checkpoint](.github/actions/app/release-checkpoint/README.md) for
-inputs, tag verification, migration details, and workflow examples.
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Build and push
+        id: image
+        uses: uncoverthefuture-org/actions@v1.16.0
+        with:
+          subaction: build-and-push
+          params_json: |
+            {
+              "source_ref": ${{ toJSON(github.sha) }},
+              "env_name": "staging",
+              "image_tag": ${{ toJSON(github.sha) }}
+            }
 
-## Publish a draft release
-
-After `build-and-push` succeeds, use `subaction: publish-release` with the
-draft's numeric `release_id` and `version`, and the build's `source_revision`
-and digest-pinned `image_ref` in `params_json`. The action checks that the
-image came from the draft's target commit, records its digest for deployment,
-and publishes the release and tag. The job needs `contents: write`.
-
-## Installation
-
-### macOS (Recommended - via Homebrew)
-
-```bash
-# Install dependencies first
-brew install node podman
-
-# Install UActions via Homebrew
-brew install uncver/actions/uactions
-
-# Or tap first, then install
-brew tap uncver/actions
-brew install uactions
+      - name: Deploy the built image
+        uses: uncoverthefuture-org/actions@v1.16.0
+        with:
+          subaction: ssh-container-deploy
+          params_json: |
+            {
+              "env_name": "staging",
+              "image_tag": ${{ toJSON(steps.image.outputs.image_tag) }},
+              "image_digest": ${{ toJSON(steps.image.outputs.image_digest) }},
+              "require_image_digest": true,
+              "registry_login": true,
+              "domain": ${{ toJSON(vars.DOMAIN) }},
+              "container_port": ${{ toJSON(vars.CONTAINER_PORT) }},
+              "ssh_host": ${{ toJSON(secrets.SERVER_HOST) }},
+              "ssh_user": ${{ toJSON(secrets.SERVER_USER) }},
+              "ssh_key": ${{ toJSON(secrets.SERVER_SSH_KEY) }}
+            }
 ```
 
-### npm (All platforms)
+See the [build inputs](.github/actions/build/build-and-push/README.md) and [SSH deployment guide](.github/actions/app/ssh-container-deploy/README.md) for custom registries, runtime environment files, and host setup.
+
+## Deploying a monorepo
+
+Give each app its own image name and set `build_context` to its directory. For an app that needs shared files, use the repository root as the context and point `dockerfile` at the app’s build file. Each deploy job can bind to a GitHub Environment such as `storefront-staging` to load that app’s domain, variables, and secrets.
+
+For a workflow that can deploy one app or all eligible apps, use `select-deploy-targets` to produce the GitHub Actions matrix. Each matrix job runs the same build and deploy steps with its own settings. [Complete monorepo workflow](.github/actions/build/build-and-push/README.md#complete-monorepo-workflow)
+
+## Running releases
+
+The default deployment replaces the running container. Use blue-green deployment when you want Uncover to start a candidate, check its health and readiness, and switch Traefik traffic after it is ready. Managed release snapshots let you restore a previous successful deployment. They preserve the image and launch configuration. Application data in external volumes and databases follows its own backup and restore process. [Deployment strategies and rollback](.github/actions/app/ssh-container-deploy/README.md)
+
+For versioned releases, `release-checkpoint` verifies the version to deploy. Use `publish-release` to record the digest built from a draft release’s target commit and publish that draft. After deployment, `smoke-check` can verify the public HTTPS endpoint from the runner. [Release checkpoint](.github/actions/app/release-checkpoint/README.md) · [Release images](.github/actions/build/build-and-push/README.md) · [HTTPS smoke checks](.github/actions/app/smoke-check/README.md)
+
+## Local quickstart with UActions
+
+Use the `uactions` CLI to build a project from a Git repository, run it in Podman, and open it at a local domain through Traefik.
+
+### Install and initialize
+
+On macOS or Linux, install Node.js 18+ and Podman, then install the CLI from npm. On macOS, Homebrew also provides the CLI through `brew install uncver/actions/uactions`. Make sure Podman is running before initializing.
 
 ```bash
 npm install -g @uncver/actions
+uactions init --domain sirdavis99.pc
 ```
 
-### npx (Quick test without install)
+### Create and deploy an app
+
+Replace the sample URL with a Git repository that contains a `Dockerfile`. Set the port to the one your app listens on inside the container.
 
 ```bash
-npx @uncver/actions init --domain yourdomain.pc
+uactions create tea --source https://github.com/example/tea.git --domain tea --port 8080
+uactions deploy tea
 ```
 
-### yarn
+With the example settings, open `http://tea.sirdavis99.pc` after deployment. UActions clones the source, builds the image with Podman, and configures local routing.
 
-```bash
-yarn global add @uncver/actions
-```
+### Configure the local app
 
-## Prerequisites
-
-- **macOS** or **Linux**
-- **Podman** installed
-  - macOS: `brew install podman`
-  - Linux: `sudo apt-get install podman`
-- **Node.js** 18+
-
-## Quick Start
-
-### 1. Initialize UActions
-
-```bash
-uactions init
-```
-
-### 2. Create an Artifact
-
-```bash
-mkdir ~/uactions/my-app
-cat > ~/uactions/my-app/artifact.json << 'EOF'
-{
-  "version": "1.0.0",
-  "name": "My App",
-  "source": {
-    "url": "https://github.com/user/repo.git"
-  },
-  "domain": {
-    "subdomain": "myapp"
-  }
-}
-EOF
-```
-
-### 3. Deploy
-
-```bash
-# Deploy locally
-uactions deploy my-app
-
-# Or watch for auto-deployment
-uactions watch
-```
-
-Your app will be available at `http://myapp.<your-domain>.pc`
-
-## Artifact Configuration
+`uactions create` writes `~/uactions/tea/artifact.json`. Edit that file to choose a Git ref, set the local subdomain, or point the build at a different Dockerfile in the source checkout.
 
 ```json
 {
   "version": "1.0.0",
-  "name": "My Application",
+  "name": "tea",
   "source": {
-    "url": "https://github.com/user/repo.git",
+    "url": "https://github.com/example/tea.git",
     "ref": "main"
   },
   "domain": {
-    "subdomain": "myapp",
+    "subdomain": "tea",
     "public": false
   },
   "container": {
     "port": 8080,
-    "dockerfile": "./Dockerfile",
-    "memory": "512m",
-    "cpu": 0.5
-  },
-  "deploy": {
-    "mode": "local",
-    "sshHost": "user@server.com",
-    "prepareHost": false
+    "dockerfile": "./Dockerfile"
   }
 }
 ```
 
-## Remote Server Deployment
-
-Deploy to remote servers via SSH (similar to the original GitHub Action):
-
-```bash
-uactions deploy my-app --remote user@server.com
-```
-
-Or configure in artifact.json:
-
-```json
-{
-  "deploy": {
-    "mode": "remote",
-    "sshHost": "user@server.com",
-    "sshKey": "~/.ssh/id_rsa",
-    "prepareHost": true
-  }
-}
-```
-
-## CLI Commands
-
-| Command | Description |
-|---------|-------------|
-| `uactions init` | Initialize UActions |
-| `uactions deploy [name]` | Deploy an artifact |
-| `uactions watch` | Auto-deploy on file changes |
-| `uactions create <name>` | Create new artifact |
-| `uactions list` | List deployments/artifacts |
-| `uactions status` | Show system status |
-
-## How It Works
-
-1. **File Watcher** monitors `~/uactions/` for `artifact.json` files
-2. When detected:
-   - Source is pulled to temp directory
-   - Docker image is built
-   - Container is started with Traefik labels
-   - Domain is added to `/etc/hosts`
-3. Traefik routes traffic from `subdomain.your-domain.pc` to the container
+Run `uactions watch` to deploy when artifact files are added or changed. Use `uactions list` to see your artifacts and `uactions status` to check the local setup.
 
 ## License
 
-MIT
+[MIT](LICENSE)
