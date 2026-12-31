@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.15.1](https://github.com/uncoverthefuture-org/actions/compare/v1.15.0...v1.15.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* keep apps online during routed deployments ([04df685](https://github.com/uncoverthefuture-org/actions/commit/04df685f0488e370a33836cd8378795342934e1d))
+* keep apps online during routed deployments ([62a68b6](https://github.com/uncoverthefuture-org/actions/commit/62a68b6a0411fea8e643c90d47860d60b130add9))
+
 ## [1.15.0](https://github.com/uncoverthefuture-org/actions/compare/v1.14.0...v1.15.0) (2026-12-31)
 
 
