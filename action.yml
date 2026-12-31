@@ -28,6 +28,9 @@
 #
 # BUILD DISPATCH OUTPUTS (when running build-and-push or similar):
 outputs:
+  apps:
+    description: 'Selected app records as compact JSON from select-deploy-targets.'
+    value: ${{ steps.bdisp.outputs.apps }}
   env_name:
     description: 'Environment name (from build dispatch) - e.g., "production", "staging", "development"'
     value: ${{ steps.bdisp.outputs.env_name }}
@@ -207,7 +210,7 @@ runs:
         set -euo pipefail
         source_dir="$GITHUB_ACTION_PATH/.github/actions"
         dest=".github/actions"
-        if [[ "$SUBACTION" == smoke-check || "$SUBACTION" == register-release-image || "$SUBACTION" == publish-release || ! -d "$dest/common/route-category" ]]; then
+        if [[ "$SUBACTION" == smoke-check || "$SUBACTION" == register-release-image || "$SUBACTION" == publish-release || "$SUBACTION" == select-deploy-targets || "$SUBACTION" == build-and-push || ! -d "$dest/common/route-category" ]]; then
           mkdir -p "$dest"
           if [[ ! "$source_dir" -ef "$dest" ]]; then
             cp -a "$source_dir/." "$dest/"

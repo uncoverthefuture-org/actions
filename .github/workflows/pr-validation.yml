@@ -26,6 +26,7 @@ jobs:
         run: |
           echo "Running bash tests for PR validation..."
           ./tests/pr-validation/verify-action-files.sh
+          bash tests/pr-validation/verify-monorepo-inputs.sh
           bash tests/quadlet/verify-traefik-preflight.sh
           bash tests/pr-validation/verify-digest-deploy.sh
           bash tests/pr-validation/verify-release-image.sh
@@ -47,6 +48,26 @@ jobs:
         with:
           path: uncover-action
           persist-credentials: false
+
+      - name: Select eligible apps through the public action
+        id: targets
+        uses: ./uncover-action
+        with:
+          subaction: select-deploy-targets
+          params_json: |
+            {
+              "app": "all",
+              "environment": "production",
+              "apps": [
+                {"id": "storefront", "context": "apps/storefront"},
+                {"id": "back-office", "context": "apps/back-office", "environments": ["staging"]}
+              ]
+            }
+
+      - name: Verify public matrix output
+        env:
+          APPS: ${{ steps.targets.outputs.apps }}
+        run: jq -e 'map(.id) == ["storefront"]' <<< "$APPS"
 
       - name: Prepare a consumer repository with release tags
         run: |

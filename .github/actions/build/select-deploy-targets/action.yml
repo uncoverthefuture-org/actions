@@ -1,0 +1,51 @@
+name: 'Select deploy targets'
+description: 'Select one app or all eligible apps for a deployment matrix.'
+
+inputs:
+  params_json:
+    description: 'JSON object with app, environment, and an apps array.'
+    required: true
+
+outputs:
+  apps:
+    description: 'Selected app records as compact JSON.'
+    value: ${{ steps.select.outputs.apps }}
+
+runs:
+  using: composite
+  steps:
+    - name: Select apps
+      id: select
+      shell: bash
+      env:
+        PARAMS_JSON: ${{ inputs.params_json }}
+      run: |
+        set -euo pipefail
+        apps=$(jq -ces '
+          def slug: type == "string" and test("^[a-z0-9]+(-[a-z0-9]+)*$");
+          def path_string: type == "string" and length > 0;
+          def valid_app:
+            type == "object" and
+            (.id | slug and . != "all") and
+            (.context | path_string) and
+            ((has("dockerfile") | not) or (.dockerfile | path_string)) and
+            ((has("environments") | not) or
+              (.environments | type == "array" and length > 0 and all(.[]; slug)));
+
+          if length == 1 and (.[0] | type == "object") then .[0]
+          else error("Expected exactly one JSON object") end |
+          if (.app | slug | not) then error("Invalid app selection")
+          elif (.environment | slug | not) then error("Invalid environment selection")
+          elif (.apps | type != "array" or length == 0) then error("Expected a non-empty apps array")
+          elif (.apps | all(.[]; valid_app) | not) then error("Invalid app definition")
+          elif (.apps | length != (map(.id) | unique | length)) then error("Duplicate app ID")
+          else
+            .app as $app | .environment as $environment |
+            .apps | map(select(
+              ($app == "all" or .id == $app) and
+              ((has("environments") | not) or (.environments | index($environment) != null))
+            )) |
+            if length == 0 then error("No apps enabled for this selection") else . end
+          end
+        ' <<< "$PARAMS_JSON")
+        printf 'apps=%s\n' "$apps" >> "$GITHUB_OUTPUT"

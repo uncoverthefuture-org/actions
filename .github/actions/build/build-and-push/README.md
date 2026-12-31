@@ -37,6 +37,9 @@ jobs:
 | `version` | Explicit version/tag to publish (overrides `image_tag`) | No | |
 | `release_image` | Save or reuse the digest record on the GitHub release for `version`. | No | Uses `UNCOVER_RELEASE_IMAGES` when omitted. |
 | `image_tag` | Tag to publish (e.g. SHA or branch name). Used if `version` unset. | No | |
+| `build_context` | Repository-relative Docker build context. Defaults to the repository root. | No | `.` |
+| `dockerfile` | Repository-relative Dockerfile path. When omitted, uses `Dockerfile` in the selected context. | No | |
+| `build_args` | Public Docker build arguments, one `NAME=value` entry per line. | No | |
 | `source_ref` | Git branch, tag, or commit to check out. Defaults to the workflow checkout. | No | |
 | `github_token` | Token for registry auth. | No | `github.token` |
 | `secrets_json` | JSON string of secrets for build-time env injection | No | |
@@ -88,3 +91,25 @@ env:
 
 This enables release digest handling for versioned builds. Set
 `release_image: false` to disable recording for a particular build.
+
+
+## Monorepo builds
+
+Pass `build_context`, `dockerfile`, and `build_args` as direct inputs or through the top-level action's `params_json`. For example, set `build_context` to `apps/web` to build `apps/web/Dockerfile` with only `apps/web` as context. To include shared files, set `build_context` to `.` and set `dockerfile` to `apps/web/Dockerfile`. Both paths must stay within the checkout.
+
+Build arguments are public. The existing `app_env` BuildKit secret mount is available for build credentials and is staged outside the Docker context.
+
+To prepare a GitHub Actions matrix, use `subaction: select-deploy-targets` with a payload such as:
+
+```json
+{
+  "app": "all",
+  "environment": "staging",
+  "apps": [
+    {"id": "web", "context": "apps/web"},
+    {"id": "admin", "context": "apps/admin", "environments": ["staging"]}
+  ]
+}
+```
+
+Each app requires a unique `id` and explicit `context`. The `dockerfile` and `environments` fields are optional. When an allowlist is present, only its environment names are eligible. The action returns a compact JSON array in its `apps` output, suitable for `fromJSON` in a downstream job matrix.

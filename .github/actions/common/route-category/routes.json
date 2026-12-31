@@ -1,5 +1,5 @@
 {
-  "build": ["build-and-push", "register-release-image", "publish-release"],
+  "build": ["build-and-push", "select-deploy-targets", "register-release-image", "publish-release"],
   "podman": [
     "remote-podman-exec",
     "podman-login-pull",
