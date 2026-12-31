@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/uncoverthefuture-org/actions/compare/v1.16.0...v2.0.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* Pass "*" instead of "all" to select every eligible application.
+
+### Features
+
+* use an asterisk to select all deployment targets ([fea97d8](https://github.com/uncoverthefuture-org/actions/commit/fea97d8474b4dc9eab16b422b5a3def7bf596748))
+
 ## [1.16.0](https://github.com/uncoverthefuture-org/actions/compare/v1.15.1...v1.16.0) (2026-12-31)
 
 
