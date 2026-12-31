@@ -1,0 +1,35 @@
+name: 'build: publish-release'
+description: 'Record a built image on a draft GitHub release, then publish the release and tag.'
+
+inputs:
+  release_id:
+    description: 'Numeric GitHub draft release ID.'
+    required: true
+  version:
+    description: 'Release tag associated with the draft.'
+    required: true
+  source_revision:
+    description: 'Full source commit returned by build-and-push.'
+    required: true
+  image_ref:
+    description: 'Digest-pinned registry reference returned by build-and-push.'
+    required: true
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Publish release and tag
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_ID: ${{ inputs.release_id }}
+        VERSION: ${{ inputs.version }}
+        REVISION: ${{ inputs.source_revision }}
+        IMAGE_REF: ${{ inputs.image_ref }}
+      run: |
+        if [[ ! "$IMAGE_REF" =~ ^[^@[:space:]]+/[^@[:space:]]+@sha256:[a-f0-9]{64}$ ]]; then
+          echo '::error::Expected the digest-pinned image reference returned by build-and-push'
+          exit 1
+        fi
+        bash "$GITHUB_ACTION_PATH/../../scripts/util/release-image.sh" publish \
+          "$VERSION" "${IMAGE_REF%@*}" "$REVISION" "${IMAGE_REF##*@}" "$RELEASE_ID"

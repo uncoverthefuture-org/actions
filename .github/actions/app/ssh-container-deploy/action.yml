@@ -385,7 +385,7 @@ inputs: # All parameters accepted by this action
     required: false
     default: "true"
   ensure_traefik:
-    description: "Run infra/setup-traefik to reconcile Traefik (probe-first fast-path). Set false to skip entirely."
+    description: "Check Traefik before deployment and repair it if preflight fails. Set false to skip."
     required: false
     default: "true"
   domain:

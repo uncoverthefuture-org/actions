@@ -20,6 +20,22 @@ case "$1 $2" in
     printf '%s\n' "${MOCK_BRANCH_HEAD:?}" ;;
   'api repos/team/sample/git/ref/tags/v1.2.3')
     printf '{"type":"tag","sha":"%s"}\n' "$TAG_SHA" ;;
+  'api --paginate')
+    printf '%s\n' "${MATCHING_TAGS:-[]}" ;;
+  'api repos/team/sample/releases/1')
+    assets='[]'
+    for file in "$RELEASE_FIXTURE/"*.json; do
+      [[ -f "$file" ]] || continue
+      assets=$(jq -c --arg name "${file##*/}" '. + [{name: $name}]' <<< "$assets")
+    done
+    draft=true
+    [[ ! -e "$RELEASE_FIXTURE/published" ]] || draft=false
+    jq -cn --argjson assets "$assets" --arg sha "$RELEASE_SHA" --argjson draft "$draft" \
+      '{tag_name: "v1.2.3", target_commitish: $sha, draft: $draft, assets: $assets}' ;;
+  'api --method')
+    [[ "$3 $4 $5 $6" == 'PATCH repos/team/sample/releases/1 -F draft=false' ]]
+    [[ -e "$RELEASE_FIXTURE/publish-uploaded" ]]
+    printf 'published\n' >> "$RELEASE_FIXTURE/published" ;;
   "api repos/team/sample/git/tags/$TAG_SHA")
     printf '{"type":"commit","sha":"%s"}\n' "${TAG_COMMIT:-$RELEASE_SHA}" ;;
   'release view')
@@ -34,9 +50,11 @@ case "$1 $2" in
     while [[ "$1" != --pattern ]]; do shift; done
     cat "$RELEASE_FIXTURE/$2" ;;
   'release upload')
+    [[ "${UPLOAD_FAIL:-false}" == false ]] || exit 1
     target="$RELEASE_FIXTURE/${4##*/}"
     [[ ! -e "$target" ]]
-    cp -- "$4" "$target" ;;
+    cp -- "$4" "$target"
+    touch "$RELEASE_FIXTURE/publish-uploaded" ;;
   *) exit 2 ;;
 esac
 MOCK
@@ -70,6 +88,19 @@ test "$(bash "$helper" resolve "$version" "$other_image")" = "$OTHER_DIGEST"
 test "$(bash "$helper" resolve "$version" "$image")" = "$FIRST_DIGEST"
 reject env TAG_COMMIT="$NEW_SHA" bash "$helper" resolve "$version" "$image"
 reject env RELEASE_DRAFT=true bash "$helper" resolve "$version" "$image"
+
+draft_image=ghcr.io/team/draft
+rm -f "$fixture/publish-uploaded"
+reject bash "$helper" publish "$version" "$draft_image" "$NEW_SHA" "$FIRST_DIGEST" 1
+reject env MATCHING_TAGS='[{"ref":"refs/tags/v1.2.3","object":{"sha":"abc"}}]' \
+  bash "$helper" publish "$version" "$draft_image" "$RELEASE_SHA" "$FIRST_DIGEST" 1
+reject env UPLOAD_FAIL=true bash "$helper" publish "$version" "$draft_image" "$RELEASE_SHA" "$FIRST_DIGEST" 1
+test ! -e "$fixture/published"
+bash "$helper" publish "$version" "$draft_image" "$RELEASE_SHA" "$FIRST_DIGEST" 1
+test -f "$fixture/published"
+bash "$helper" publish "$version" "$draft_image" "$RELEASE_SHA" "$FIRST_DIGEST" 1
+test "$(cat "$fixture/published")" = published
+test "$(bash "$helper" resolve "$version" "$draft_image")" = "$FIRST_DIGEST"
 
 echo 'Release image records passed for annotated tags, multiple images, safe retries and mismatches'
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read and write Uncover's version-to-digest record on a published GitHub release.
+# Read and write Uncover's version-to-digest record and publish draft releases.
 set -euo pipefail
 
 mode="$1"
@@ -34,12 +34,36 @@ tag_commit() {
   return 1
 }
 
-release=$(gh release view "$version" --repo "$repo" --json tagName,isDraft,assets)
-if ! jq -e --arg version "$version" '.tagName == $version and .isDraft == false' <<< "$release" >/dev/null; then
-  echo "::error::Expected a published GitHub release for $version" >&2
-  exit 1
+draft=false
+if [[ "$mode" == publish ]]; then
+  release_id="${6:-}"
+  if [[ ! "$release_id" =~ ^[0-9]+$ ]]; then
+    echo '::error::Expected a numeric GitHub release ID' >&2
+    exit 1
+  fi
+  endpoint="repos/$repo/releases/$release_id"
+  release=$(gh api "$endpoint")
+  jq -e --arg version "$version" '.tag_name == $version' <<< "$release" >/dev/null
+  draft=$(jq -r .draft <<< "$release")
+else
+  release=$(gh release view "$version" --repo "$repo" --json tagName,isDraft,assets)
+  if ! jq -e --arg version "$version" '.tagName == $version and .isDraft == false' <<< "$release" >/dev/null; then
+    echo "::error::Expected a published GitHub release for $version" >&2
+    exit 1
+  fi
 fi
-revision=$(tag_commit)
+
+if [[ "$draft" == true ]]; then
+  revision=$(jq -er '.target_commitish | select(test("^[a-f0-9]{40}$"))' <<< "$release")
+  existing_tag=$(gh api --paginate "repos/$repo/git/matching-refs/tags/$version" |
+    jq -rs --arg ref "refs/tags/$version" 'add[] | select(.ref == $ref) | .object.sha')
+  if [[ -n "$existing_tag" ]]; then
+    echo "::error::Git tag $version already exists for this draft" >&2
+    exit 1
+  fi
+else
+  revision=$(tag_commit)
+fi
 
 recorded_digest() {
   gh release download "$version" --repo "$repo" --pattern "$asset" --output - |
@@ -69,14 +93,21 @@ case "$mode" in
     fi
     printf '%s\n' "$digest"
     ;;
-  save)
+  save|publish)
     if [[ "$4" != "$revision" || ! "$5" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-      echo '::error::Published image must match the tagged source and have a valid digest' >&2
+      echo '::error::Published image must match the release commit and have a valid digest' >&2
       exit 1
     fi
     if [[ -n "$digest" && "$digest" != "$5" ]]; then
       echo "::error::$version already records a different image digest" >&2
       exit 1
+    fi
+    if [[ "$mode" == publish && "$draft" == false ]]; then
+      if [[ "$digest" != "$5" ]]; then
+        echo "::error::Published release $version is missing the expected image record" >&2
+        exit 1
+      fi
+      exit 0
     fi
     if [[ -z "$digest" ]]; then
       directory=$(mktemp -d)
@@ -87,6 +118,9 @@ case "$mode" in
         # Another build can win the upload race. An identical record is safe to reuse.
         [[ "$(recorded_digest)" == "$5" ]] || exit 1
       fi
+    fi
+    if [[ "$mode" == publish ]]; then
+      gh api --method PATCH "$endpoint" -F draft=false --jq .html_url
     fi
     ;;
   *) exit 2 ;;

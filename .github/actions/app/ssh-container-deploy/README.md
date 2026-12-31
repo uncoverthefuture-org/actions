@@ -155,6 +155,22 @@ zeros.
 All three inputs default to `false`. Snapshot rollbacks use the saved image and
 runtime configuration.
 
+### Traefik during application updates
+
+Routine deploys reuse Traefik when ingress preflight passes. Apply changes to
+Traefik itself through host setup during maintenance.
+
+A normal single-container update behind Traefik starts the new container,
+checks its HTTP readiness, and verifies the traffic switch before stopping
+the old container. This applies when `deployment_strategy` is omitted or set to
+`recreate`, including with `release_snapshots: true`. Set
+`readiness_path` to an endpoint that reports readiness if the default
+`/` response is insufficient. The Traefik instance needs the shared Podman
+network and Uncover's watched dynamic configuration directory. Hosts without
+that setup can still use recreate for deployments that have yet to use file
+routing. Those deployments, Compose, and directly published host ports can
+have a startup gap.
+
 ### Check a public HTTPS endpoint after rollout
 
 Set `smoke_url` in `params_json` to send a GET from the GitHub Actions runner

@@ -602,6 +602,31 @@ elif [[ "$ENV_FILE_MOUNT_ENABLED" == "true" && -n "$ENV_FILE" ]]; then
   echo "::warning::ENV_FILE_MOUNT_ENABLED=true but env file not found at: ${ENV_FILE}" >&2
 fi
 
+# Routed single-container updates can overlap without competing for a host port.
+# Use the managed handoff internally for the default deployment as well.
+if [[ "${DEPLOYMENT_STRATEGY:-recreate}" == recreate && "$TRAEFIK_ENABLED" == true && -n "$DOMAIN" ]]; then
+  source "$SCRIPT_DIR/blue-green.sh"
+  routed_root="${RELEASE_ROOT:-${REMOTE_DEPLOYMENT_DIR:-$HOME/deployments/$ENV_NAME/$APP_SLUG}/managed}"
+  if bluegreen_can_overlap "$TRAEFIK_NETWORK_NAME" "${TRAEFIK_DYNAMIC_DIR:-$HOME/.config/traefik/dynamic}" "${EXTRA_RUN_ARGS:-}"; then
+    export DEFAULT_ROUTED_UPDATE=true ARCHIVE_ROUTED_RELEASE="${RELEASE_SNAPSHOTS:-false}"
+    export RELEASE_SNAPSHOTS=true DEPLOYMENT_STRATEGY=blue-green RELEASE_ROOT="$routed_root"
+    export READINESS_PATH="${READINESS_PATH:-/}"
+  else
+    if [[ "${STAGE_RELEASE_ENV:-false}" == true ]]; then
+      echo '::error::The rollout can no longer overlap containers. Check the Traefik runtime and container arguments.' >&2
+      exit 1
+    fi
+    if [[ -f "$routed_root/state.json" ]]; then
+      current_release=$(jq -er '.current | select(test("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$"))' "$routed_root/state.json") || exit 1
+      if ! jq -e '(.strategy // "recreate") == "recreate"' "$routed_root/releases/$current_release/release.json" >/dev/null; then
+        echo '::error::The active release requires Traefik file routing and compatible container arguments.' >&2
+        exit 1
+      fi
+    fi
+    echo '::notice::Overlapping containers are unavailable; using the existing recreate deployment'
+  fi
+fi
+
 # --- Login and pull (optional login, always pull) -----------------------------------
 # Authenticate with the registry when credentials exist, then ensure the latest
 # image is available locally. Consider relocating this block into a shared

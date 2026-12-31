@@ -56,6 +56,7 @@ release_load_image() {
   local dir="$1" expected
   expected=$(jq -er '.image | select(test("^sha256:[a-f0-9]{64}$"))' "$dir/release.json") || return
   if ! podman image exists "$expected"; then
+    [[ -f "$dir/image.tar" ]] || { release_error "Release image is missing from local storage"; return 1; }
     podman load --input "$dir/image.tar" >/dev/null || return
     podman image exists "$expected" || { release_error 'Restored archive image does not match the snapshot'; return 1; }
   fi
@@ -88,7 +89,9 @@ release_start() {
   expected=$(jq -er '.image' "$dir/release.json") || return
   actual=$(podman container inspect --format '{{.Image}}' "$name") || return
   [[ "${actual#sha256:}" == "${expected#sha256:}" ]] || { release_error 'Running image does not match the snapshot'; return 1; }
-  release_wait "$name"
+  if [[ -f "$dir/image.tar" ]]; then
+    release_wait "$name"
+  fi
 }
 
 release_persist() {
@@ -136,8 +139,9 @@ release_commit() {
 release_snapshot() {
   local root="$1" env_file="$2" previous; shift 2
   local -a args=("$@")
-  local id dir image image_id health name='' i old_env="$env_file" arg persist=false strategy="${DEPLOYMENT_STRATEGY:-recreate}" routing='null' host_port='' mapping archive_config source_image_id tag
-  [[ -f "$env_file" ]] || { release_error 'Managed releases require an environment file'; return 1; }
+  local id dir image image_id health name='' i old_env="$env_file" arg persist=false strategy="${DEPLOYMENT_STRATEGY:-recreate}" routing='null' host_port='' mapping archive_config source_image_id tag archive=true
+  if [[ "${DEFAULT_ROUTED_UPDATE:-false}" == true ]]; then archive="${ARCHIVE_ROUTED_RELEASE:-false}"; fi
+  [[ -f "$env_file" || "$archive" == false ]] || { release_error 'Managed releases require an environment file'; return 1; }
   id="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 6)"
   dir="$root/releases/$id"
   mkdir "$dir" || return
@@ -145,9 +149,11 @@ release_snapshot() {
   source_image_id=$(podman image inspect --format '{{.Id}}' "$image") || return
   source_image_id="sha256:${source_image_id#sha256:}"
   [[ "$source_image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || { release_error 'Image inspection did not return an immutable image ID'; return 1; }
-  health=$(podman image inspect --format '{{json .Config.Healthcheck}}' "$source_image_id") || return
-  printf '%s' "$health" | jq -e '.Test | type == "array" and length > 0 and .[0] != "NONE"' >/dev/null || { release_error 'Managed releases require an image-defined HEALTHCHECK before replacing traffic'; return 1; }
-  cp "$env_file" "$dir/.env" || return
+  if [[ "$archive" == true ]]; then
+    health=$(podman image inspect --format '{{json .Config.Healthcheck}}' "$source_image_id") || return
+    printf '%s' "$health" | jq -e '.Test | type == "array" and length > 0 and .[0] != "NONE"' >/dev/null || { release_error 'Managed releases require an image-defined HEALTHCHECK before replacing traffic'; return 1; }
+  fi
+  if [[ -f "$env_file" ]]; then cp "$env_file" "$dir/.env" || return; else : > "$dir/.env" || return; fi
   # Preserve all resolved launch arguments, redirecting only the captured env file.
   for ((i=0; i<${#args[@]}; i++)); do
     arg="${args[$i]}"
@@ -169,18 +175,21 @@ release_snapshot() {
       ;;
     *) release_error 'Unsupported deployment strategy'; return 1;;
   esac
-  # Preserve Docker health metadata and replay the archived config ID.
-  # The archive config can differ from the pulled image's config ID.
-  podman save --format docker-archive --output "$dir/image.tar" "$source_image_id" >/dev/null || return
-  archive_config=$(tar -xOf "$dir/image.tar" manifest.json | jq -er 'select(length == 1) | .[0].Config') || return
-  if [[ ! "$archive_config" =~ ^(blobs/sha256/)?([a-f0-9]{64})(\.json)?$ ]]; then
-    release_error 'Snapshot archive did not contain a recognized image config'; return 1
+  image_id="$source_image_id"
+  if [[ "$archive" == true ]]; then
+    # Preserve Docker health metadata and replay the archived config ID.
+    # The archive config can differ from the pulled image's config ID.
+    podman save --format docker-archive --output "$dir/image.tar" "$source_image_id" >/dev/null || return
+    archive_config=$(tar -xOf "$dir/image.tar" manifest.json | jq -er 'select(length == 1) | .[0].Config') || return
+    if [[ ! "$archive_config" =~ ^(blobs/sha256/)?([a-f0-9]{64})(\.json)?$ ]]; then
+      release_error 'Snapshot archive did not contain a recognized image config'; return 1
+    fi
+    image_id="sha256:${BASH_REMATCH[2]}"
+    tar -xOf "$dir/image.tar" "$archive_config" |
+      jq -e '.config.Healthcheck.Test | type == "array" and length > 0 and .[0] != "NONE"' >/dev/null || {
+        release_error 'Snapshot archive did not retain the image health check'; return 1;
+      }
   fi
-  image_id="sha256:${BASH_REMATCH[2]}"
-  tar -xOf "$dir/image.tar" "$archive_config" |
-    jq -e '.config.Healthcheck.Test | type == "array" and length > 0 and .[0] != "NONE"' >/dev/null || {
-      release_error 'Snapshot archive did not retain the image health check'; return 1;
-    }
   tag="${MANAGED_RELEASE_TAG:-${image##*:}}"
   if [[ -z "${MANAGED_RELEASE_TAG:-}" && "$image" == *@sha256:* ]]; then tag="${image##*@}"; fi
   args[${#args[@]}-1]="$image_id"
@@ -199,13 +208,15 @@ release_snapshot() {
   {
     printf '#!/usr/bin/env bash\nset -euo pipefail\n'
     printf 'podman rm --force --ignore %q >/dev/null\n' "$name"
-    printf 'podman load --input %q >/dev/null\n' "$dir/image.tar"
+    if [[ "$archive" == true ]]; then
+      printf 'podman load --input %q >/dev/null\n' "$dir/image.tar"
+    fi
     printf 'exec '
     for ((i=0; i<${#args[@]}; i++)); do [[ "$i" == 2 && "${args[$i]}" == -d ]] || printf '%q ' "${args[$i]}"; done
     printf '\n'
   } > "$dir/start.sh"
   if [[ "$persist" == true ]]; then printf 'uactions-%s.service\n' "$id" > "$dir/service.name"; fi
-  (cd "$dir" && sha256sum .env release.json image.tar start.sh > checksums && { [[ ! -f route.json ]] || sha256sum route.json >> checksums; } && { [[ ! -f service.name ]] || sha256sum service.name >> checksums; }) || return
+  (cd "$dir" && sha256sum .env release.json start.sh > checksums && { [[ ! -f image.tar ]] || sha256sum image.tar >> checksums; } && { [[ ! -f route.json ]] || sha256sum route.json >> checksums; } && { [[ ! -f service.name ]] || sha256sum service.name >> checksums; }) || return
   chmod 400 "$dir"/* "$dir/.env" || return
   chmod 500 "$dir" || return
   RELEASE_SNAPSHOT_DIR="$dir"
@@ -258,19 +269,60 @@ release_transition() {
 release_deploy() (
   set -euo pipefail
   set +x
-  local root="$1" env_file="$2"; shift 2
+  local root="$1" env_file="$2" previous legacy; shift 2
   release_lock "$root" || exit 1
   trap 'rm -rf "$root/.lock"' EXIT
   previous=$(release_active_digest "$root" || true)
   release_snapshot "$root" "$env_file" "$@" || exit 1
+  if [[ -z "$previous" ]]; then
+    legacy=$(jq -r '.routing.legacy_container // empty' "$RELEASE_SNAPSHOT_DIR/release.json")
+    if [[ -n "$legacy" ]]; then previous=$(podman_running_image_digest "$legacy" || true); fi
+  fi
   release_transition "$root" "$(basename "$RELEASE_SNAPSHOT_DIR")" || exit 1
   release_report_rollout "$root" "$previous"
 )
 
+# Replay a pre-handoff snapshot with the same image and app arguments, using
+# the currently deployed ingress to keep the active release up during rollback.
+release_route_recreate_snapshot() {
+  local root="$1" dir="$2" active="$3" label arg i
+  local DEPLOYMENT_STRATEGY=blue-green DEFAULT_ROUTED_UPDATE=true ARCHIVE_ROUTED_RELEASE=true
+  local TRAEFIK_ENABLED=true TRAEFIK_ENABLE_ACME=false
+  local ROUTER_NAME TRAEFIK_DYNAMIC_DIR TRAEFIK_NETWORK_NAME DOMAIN DOMAIN_HOSTS='' CONTAINER_PORT='' READINESS_PATH QUADLET_ENABLED MANAGED_RELEASE_TAG
+  local host_rule='' host_pattern='Host\(["`]?([a-zA-Z0-9][a-zA-Z0-9.-]*)["`]?\)'
+  ROUTER_NAME=$(jq -er '.routing.key' "$active/release.json") || return
+  TRAEFIK_DYNAMIC_DIR=$(jq -er '.routing.directory' "$active/release.json") || return
+  TRAEFIK_NETWORK_NAME=$(jq -er '.routing.network' "$active/release.json") || return
+  READINESS_PATH=$(jq -er '.routing.path' "$active/release.json") || return
+  QUADLET_ENABLED=$(jq -r '.persist' "$dir/release.json") || return
+  MANAGED_RELEASE_TAG=$(jq -er '.tag' "$dir/release.json") || return
+  release_check "$dir" && release_read_argv "$dir" || return
+  for ((i=0; i<${#RELEASE_ARGV[@]}-1; i++)); do
+    arg="${RELEASE_ARGV[i]}"
+    case "$arg" in
+      --label|-l) i=$((i+1)); label="${RELEASE_ARGV[i]}";;
+      --label=*) label="${arg#*=}";;
+      *) continue;;
+    esac
+    case "$label" in
+      "traefik.http.routers.$ROUTER_NAME.rule="*) host_rule="${label#*=}";;
+      "traefik.http.routers.$ROUTER_NAME.tls=true") TRAEFIK_ENABLE_ACME=true;;
+      "traefik.http.services.$ROUTER_NAME.loadbalancer.server.port="*) CONTAINER_PORT="${label#*=}";;
+    esac
+  done
+  if [[ ! "$CONTAINER_PORT" =~ ^[0-9]+$ || ! "$host_rule" =~ $host_pattern ]]; then
+    release_error 'The saved recreate release does not use the current Traefik router'; return 1
+  fi
+  DOMAIN="${BASH_REMATCH[1]}"
+  release_load_image "$dir" || return
+  # Snapshots already contain the immutable pull policy immediately before the image.
+  release_snapshot "$root" "$dir/.env" "${RELEASE_ARGV[@]:0:${#RELEASE_ARGV[@]}-2}" "${RELEASE_ARGV[-1]}"
+}
+
 release_rollback() (
   set -euo pipefail
   set +x
-  local root="$1" target="$2" previous
+  local root="$1" target="$2" previous current active target_dir
   release_lock "$root" || exit 1
   trap 'rm -rf "$root/.lock"' EXIT
   if [[ "$target" == previous ]]; then
@@ -283,6 +335,16 @@ release_rollback() (
     }
   fi
   release_valid_id "$target" || { release_error 'Invalid saved release reference'; exit 1; }
+  current=$(jq -er '.current' "$root/state.json") || exit 1
+  release_valid_id "$current" || exit 1
+  active="$root/releases/$current"
+  target_dir="$root/releases/$target"
+  release_check "$active" && release_check "$target_dir" || exit 1
+  if [[ "$(jq -r '.routing.default_update // false' "$active/release.json")" == true &&
+        "$(jq -r '.strategy // "recreate"' "$target_dir/release.json")" == recreate ]]; then
+    release_route_recreate_snapshot "$root" "$target_dir" "$active" || exit 1
+    target=$(basename "$RELEASE_SNAPSHOT_DIR")
+  fi
   previous=$(release_active_digest "$root" || true)
   release_transition "$root" "$target" || exit 1
   release_report_rollout "$root" "$previous"

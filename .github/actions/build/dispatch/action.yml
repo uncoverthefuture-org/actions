@@ -19,6 +19,7 @@
 # SUPPORTED SUBACTIONS:
 # - build-and-push: Build and push Docker image to registry
 # - register-release-image: Register a built image on a published GitHub release
+# - publish-release: Record a built image and publish a draft GitHub release
 #
 # REFERENCE: See docs/ARCHITECTURE.md for dispatcher pattern explanation
 # ============================================================================
@@ -36,7 +37,7 @@ inputs:
   # ROUTING
   # ========================================================================
   subaction:
-    description: "Subaction to route to: build-and-push or register-release-image."
+    description: "Subaction to route to: build-and-push, register-release-image, or publish-release."
     required: true
   params_json:
     description: "JSON blob of parameters to pass to the selected subaction. Optional. Example: {\"image_name\": \"myorg/myapp\"}"
@@ -103,7 +104,7 @@ runs:
       with:
         params_json: ${{ inputs.params_json }}
     - name: Validate build subaction
-      if: ${{ inputs.subaction != 'build-and-push' && inputs.subaction != 'register-release-image' }}
+      if: ${{ inputs.subaction != 'build-and-push' && inputs.subaction != 'publish-release' && inputs.subaction != 'register-release-image' }}
       shell: bash
       run: |
         echo '::error::Unsupported build subaction'
@@ -150,3 +151,12 @@ runs:
         version: ${{ fromJSON(steps.pjson.outputs.json).version }}
         image_ref: ${{ fromJSON(steps.pjson.outputs.json).image_ref }}
         source_revision: ${{ fromJSON(steps.pjson.outputs.json).source_revision }}
+
+    - name: publish-release
+      if: ${{ inputs.subaction == 'publish-release' }}
+      uses: ./.github/actions/build/publish-release
+      with:
+        release_id: ${{ fromJSON(steps.pjson.outputs.json).release_id }}
+        version: ${{ fromJSON(steps.pjson.outputs.json).version }}
+        source_revision: ${{ fromJSON(steps.pjson.outputs.json).source_revision }}
+        image_ref: ${{ fromJSON(steps.pjson.outputs.json).image_ref }}

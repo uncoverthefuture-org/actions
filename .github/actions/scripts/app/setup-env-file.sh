@@ -78,7 +78,7 @@ case "$ENV_BASE_IN" in
   "/home/runner/"*) ENV_ROOT="$HOME/${ENV_BASE_IN#/home/runner/}" ;;
   *) ENV_ROOT="$ENV_BASE_IN" ;;
 esac
-if [[ "${RELEASE_SNAPSHOTS:-false}" == true ]]; then
+if [[ "${RELEASE_SNAPSHOTS:-false}" == true || "${STAGE_RELEASE_ENV:-false}" == true ]]; then
   [[ "$APP_SLUG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ && "$ENV_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || {
     echo '::error::Managed releases require simple app/environment identifiers' >&2; exit 1;
   }
@@ -138,7 +138,7 @@ fi
 # comments so operators understand the file's provenance and usage.
 # -----------------------------------------------------------------------------
 
-if [[ "${RELEASE_SNAPSHOTS:-false}" == true ]]; then
+if [[ "${RELEASE_SNAPSHOTS:-false}" == true || "${STAGE_RELEASE_ENV:-false}" == true ]]; then
   # Never rewrite the active release's environment file. Stage fresh settings
   # privately; the launch snapshot makes its own immutable copy.
   export RELEASE_ROOT="${ENV_DIR}/managed"
