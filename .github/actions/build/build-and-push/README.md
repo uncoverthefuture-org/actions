@@ -107,7 +107,7 @@ Use `select-deploy-targets` when the workflow needs to choose one app or all eli
 
 ### Complete monorepo workflow
 
-This workflow deploys a storefront and a back-office app. Both have a `Dockerfile` at the root of their build context. In **Run workflow**, choose a single app or `all`, then choose the environment. In this example, `all` deploys both apps to staging and only the storefront to production.
+This workflow deploys a storefront and a back-office app. Both have a `Dockerfile` at the root of their build context. In **Run workflow**, choose a single app or `*`, then choose the environment. In this example, `*` deploys both apps to staging and only the storefront to production.
 
 Create `storefront-staging`, `storefront-production`, and `back-office-staging` under the repository’s **Settings → Environments**. For each target, set `DOMAIN` and `CONTAINER_PORT` as variables and add `SERVER_HOST`, `SERVER_USER`, and `SERVER_SSH_KEY` as secrets. Add an optional multiline `BUILD_ARGS` variable for public build settings, with one `NAME=value` entry per line. Point each domain at its deployment host and configure Podman and Traefik there.
 
@@ -123,7 +123,7 @@ on:
         description: App to deploy
         type: choice
         required: true
-        options: [storefront, back-office, all]
+        options: [storefront, back-office, '*']
       environment:
         description: Deployment environment
         type: choice

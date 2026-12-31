@@ -56,7 +56,7 @@ jobs:
           subaction: select-deploy-targets
           params_json: |
             {
-              "app": "all",
+              "app": "*",
               "environment": "production",
               "apps": [
                 {"id": "storefront", "context": "apps/storefront"},
