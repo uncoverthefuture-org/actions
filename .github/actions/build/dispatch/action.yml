@@ -37,10 +37,16 @@ inputs:
   # ROUTING
   # ========================================================================
   subaction:
-    description: "Subaction to route to: build-and-push, register-release-image, or publish-release."
+    description: "Subaction to route to: build-and-push, select-deploy-targets, register-release-image, or publish-release."
     required: true
   params_json:
     description: "JSON blob of parameters to pass to the selected subaction. Optional. Example: {\"image_name\": \"myorg/myapp\"}"
+    required: false
+  build_context:
+    required: false
+  dockerfile:
+    required: false
+  build_args:
     required: false
   image_name:
     required: false
@@ -70,6 +76,9 @@ inputs:
     required: false
 
 outputs:
+  apps:
+    description: 'Selected app records as compact JSON.'
+    value: ${{ steps.targets.outputs.apps }}
   env_name:
     description: 'Environment name from build step'
     value: ${{ steps.call.outputs.env_name }}
@@ -104,11 +113,18 @@ runs:
       with:
         params_json: ${{ inputs.params_json }}
     - name: Validate build subaction
-      if: ${{ inputs.subaction != 'build-and-push' && inputs.subaction != 'publish-release' && inputs.subaction != 'register-release-image' }}
+      if: ${{ inputs.subaction != 'build-and-push' && inputs.subaction != 'publish-release' && inputs.subaction != 'register-release-image' && inputs.subaction != 'select-deploy-targets' }}
       shell: bash
       run: |
         echo '::error::Unsupported build subaction'
         exit 1
+
+    - name: Select deploy targets
+      id: targets
+      if: inputs.subaction == 'select-deploy-targets'
+      uses: ./.github/actions/build/select-deploy-targets
+      with:
+        params_json: ${{ steps.pjson.outputs.json }}
 
     - name: Determine environment context
       if: ${{ inputs.subaction == 'build-and-push' }}
@@ -132,6 +148,9 @@ runs:
       if: ${{ inputs.subaction == 'build-and-push' }}
       uses: ./.github/actions/build/build-and-push
       with:
+        build_context: ${{ inputs.build_context || fromJSON(steps.pjson.outputs.json).build_context }}
+        dockerfile: ${{ inputs.dockerfile || fromJSON(steps.pjson.outputs.json).dockerfile }}
+        build_args: ${{ inputs.build_args || fromJSON(steps.pjson.outputs.json).build_args }}
         image_name: ${{ inputs.image_name != '' && inputs.image_name || fromJSON(steps.pjson.outputs.json).image_name }}
         github_token: ${{ inputs.github_token != '' && inputs.github_token || fromJSON(steps.pjson.outputs.json).github_token }}
         registry: ${{ inputs.registry != '' && inputs.registry || fromJSON(steps.pjson.outputs.json).registry || 'ghcr.io' }}

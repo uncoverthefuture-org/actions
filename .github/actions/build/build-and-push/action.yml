@@ -56,6 +56,15 @@ inputs:
   source_ref:
     description: 'Git branch, tag, or commit to check out for the build.'
     required: false
+  build_context:
+    description: 'Build context directory relative to the checked-out repository. Defaults to the repository root.'
+    required: false
+  dockerfile:
+    description: 'Dockerfile path relative to the checked-out repository. Defaults to Dockerfile inside the build context.'
+    required: false
+  build_args:
+    description: 'Public Docker build arguments as newline-separated NAME=value entries.'
+    required: false
   release_image:
     description: 'Save the digest on the published GitHub release. When omitted, use UNCOVER_RELEASE_IMAGES.'
     required: false
@@ -141,6 +150,16 @@ runs:
     # Clones the repository so we can access the Dockerfile and source code.
     # This is required before building the Docker image.
     # ========================================================================
+    - name: Preserve build dependencies across checkout
+      if: steps.release.outputs.digest == ''
+      id: build_temp
+      shell: bash
+      run: |
+        set -euo pipefail
+        build_temp=$(mktemp -d "$RUNNER_TEMP/uncover-build.XXXXXXXX")
+        printf 'directory=%s\n' "$build_temp" >> "$GITHUB_OUTPUT"
+        cp -a "$GITHUB_ACTION_PATH/../.." "$build_temp/actions"
+
     - name: Checkout code
       uses: actions/checkout@v4
       with:
@@ -158,6 +177,66 @@ runs:
           exit 1
         fi
         echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+    - name: Restore build dependencies
+      if: steps.release.outputs.digest == ''
+      shell: bash
+      env:
+        BUILD_TEMP: ${{ steps.build_temp.outputs.directory }}
+      run: |
+        set -euo pipefail
+        mkdir -p .github/actions
+        cp -a "$BUILD_TEMP/actions/." .github/actions/
+
+    - name: Resolve Docker build paths
+      id: paths
+      if: steps.release.outputs.digest == ''
+      shell: bash
+      env:
+        BUILD_CONTEXT: ${{ inputs.build_context }}
+        DOCKERFILE: ${{ inputs.dockerfile }}
+        IMAGE: ${{ inputs.registry }}/${{ inputs.image_name || github.repository }}
+      run: |
+        python3 - <<'PYTHON'
+        import hashlib
+        import os
+        from pathlib import Path
+
+        root = Path.cwd().resolve()
+        context_input = os.environ["BUILD_CONTEXT"]
+        dockerfile_input = os.environ["DOCKERFILE"]
+
+        def resolve_path(value, label):
+            path = Path(value)
+            if path.is_absolute() or any(ord(char) < 32 or ord(char) == 127 for char in value):
+                raise ValueError(f"{label} must be a repository-relative path")
+            candidate = root / path
+            try:
+                candidate.resolve(strict=True).relative_to(root)
+            except (OSError, RuntimeError, ValueError):
+                raise ValueError(f"{label} must exist inside the checkout") from None
+            return candidate
+
+        try:
+            context = resolve_path(context_input or ".", "build_context")
+            if not context.is_dir():
+                raise ValueError("build_context must be a directory")
+            default_file = (context / "Dockerfile").relative_to(root)
+            dockerfile = resolve_path(dockerfile_input or str(default_file), "dockerfile")
+            if not dockerfile.is_file():
+                raise ValueError("dockerfile must be a file")
+        except ValueError as error:
+            raise SystemExit(f"::error::{error}") from None
+
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print(f"context={context}", file=output)
+            print(f"dockerfile={dockerfile}", file=output)
+            if context_input or dockerfile_input:
+                identity = "\0".join((os.environ["IMAGE"].lower(), str(context.resolve().relative_to(root)),
+                                      str(dockerfile.relative_to(root))))
+                scope = hashlib.sha256(identity.encode()).hexdigest()[:24]
+                print(f"cache_scope=,scope=uncover-{scope}", file=output)
+        PYTHON
 
     # ========================================================================
     # STEP 2: Authenticate with Docker registry
@@ -229,7 +308,7 @@ runs:
     # ========================================================================
     # Resolves the environment context and decodes the corresponding base64
     # secret (e.g., DEV_ENV_B64/STAGING_ENV_B64/PROD_ENV_B64) into a temporary
-    # .env file in the runner workspace. This file is NOT baked into the image.
+    # file outside the Docker build context. This file is NOT baked into the image.
     # It will be passed to the docker build as a BuildKit secret so the
     # Dockerfile can source it during RUN steps that need configuration.
     #
@@ -246,6 +325,7 @@ runs:
         secrets_json: ${{ inputs.secrets_json }}
         export_to_github_env: 'true'
         secret_required: 'false'
+        env_file: ${{ steps.build_temp.outputs.directory }}/app.env
 
     # ========================================================================
     # STEP 3.6: Compute BuildKit secret spec for docker/build-push-action
@@ -261,24 +341,26 @@ runs:
       id: secrets_spec
       if: ${{ steps.prep_env.outputs.env_file != '' }}
       shell: bash
+      env:
+        APP_ENV_FILE: ${{ steps.prep_env.outputs.env_file }}
       run: |
         set -euo pipefail
-        printf 'spec=%s\n' "app_env=${{ steps.prep_env.outputs.env_file }}" >> "$GITHUB_OUTPUT"
+        printf 'spec=%s\n' "app_env=$APP_ENV_FILE" >> "$GITHUB_OUTPUT"
 
     # ========================================================================
     # STEP 4: Build and push Docker image
     # ========================================================================
-    # Builds the Docker image using the Dockerfile in the repository root.
+    # Builds the Docker image from the resolved context and Dockerfile.
     # The image is then pushed to the registry.
     #
     # WHAT HAPPENS:
-    # 1. Reads Dockerfile from repository root
+    # 1. Reads the selected Dockerfile
     # 2. Builds the image with all layers
     # 3. Tags the image with metadata from STEP 3
     # 4. Pushes the image to the registry
     #
     # VARIABLES:
-    # - context: . (current directory - repository root)
+    # - context: selected build context (defaults to the repository root)
     # - push: true (push to registry after building)
     # - tags: Image tags from STEP 3
     # - labels: Image labels from STEP 3
@@ -290,13 +372,15 @@ runs:
       id: build
       uses: docker/build-push-action@v6
       with:
-        context: .
+        context: ${{ steps.paths.outputs.context }}
+        file: ${{ steps.paths.outputs.dockerfile }}
+        build-args: ${{ inputs.build_args }}
         push: true
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
         secret-files: ${{ steps.secrets_spec.outputs.spec }}
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+        cache-from: type=gha${{ steps.paths.outputs.cache_scope }}
+        cache-to: type=gha,mode=max${{ steps.paths.outputs.cache_scope }}
 
     - name: Report published image
       if: steps.release.outputs.digest == ''
@@ -331,3 +415,10 @@ runs:
       env:
         RELEASE_HELPER: ${{ steps.release.outputs.helper }}
       run: rm -f -- "$RELEASE_HELPER"
+
+    - name: Remove temporary build files
+      if: always() && steps.build_temp.outputs.directory != ''
+      shell: bash
+      env:
+        BUILD_TEMP: ${{ steps.build_temp.outputs.directory }}
+      run: rm -rf -- "$BUILD_TEMP"
