@@ -45,7 +45,7 @@ assert_paths '' '' Dockerfile
 assert_paths app '' app/Dockerfile
 assert_paths . app/container.Dockerfile app/container.Dockerfile
 
-params='{"app":"all","environment":"production","apps":[{"id":"storefront","context":"apps/storefront"}]}'
+params='{"app":"*","environment":"production","apps":[{"id":"storefront","context":"apps/storefront"}]}'
 : > "$GITHUB_OUTPUT"
 PARAMS_JSON="$params" bash "$fixture/select.sh"
 test "$(cat "$GITHUB_OUTPUT")" = 'apps=[{"id":"storefront","context":"apps/storefront"}]'
