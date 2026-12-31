@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.0](https://github.com/uncoverthefuture-org/actions/compare/v1.14.0...v1.15.0) (2026-12-31)
+
+
+### Features
+
+* add register-release-image subaction ([eebe56d](https://github.com/uncoverthefuture-org/actions/commit/eebe56d743ed3b3c1515c9a74b85e2807ae6c38e))
+
 ## [1.14.0](https://github.com/uncoverthefuture-org/actions/compare/v1.13.0...v1.14.0) (2026-12-30)
 
 
