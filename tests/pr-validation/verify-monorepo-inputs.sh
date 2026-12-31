@@ -23,6 +23,7 @@ action_step() {
 
 action_step build-and-push paths > "$fixture/resolve.sh"
 action_step select-deploy-targets select > "$fixture/select.sh"
+action_step build-and-push secrets_spec > "$fixture/build-secrets.sh"
 export GITHUB_OUTPUT="$fixture/output"
 mkdir -p "$fixture/repo/app"
 cd "$fixture/repo"
@@ -60,4 +61,33 @@ for invalid in '' "$params"$'\n'"$params" '[]'; do
   grep -Fq 'Expected exactly one JSON object' "$fixture/error"
 done
 
-echo 'Monorepo Dockerfile discovery and selector input checks passed'
+: > "$GITHUB_OUTPUT"
+APP_ENV_FILE="$fixture/app.env" BUILD_TEMP="$fixture" \
+  SECRETS_JSON='{"build":{"registry_token":"first line\nsecond line\n"},"DEV_ENV_B64":"legacy"}' bash "$fixture/build-secrets.sh"
+printf 'first line\nsecond line\n' | cmp - "$fixture/build-secrets/registry_token"
+grep -Fxq "app_env=$fixture/app.env" "$GITHUB_OUTPUT"
+grep -Fxq "registry_token=$fixture/build-secrets/registry_token" "$GITHUB_OUTPUT"
+if grep -Fq 'first line' "$GITHUB_OUTPUT"; then
+  echo 'Build secret contents appeared in the step output' >&2
+  exit 1
+fi
+
+: > "$GITHUB_OUTPUT"
+APP_ENV_FILE="$fixture/app.env" BUILD_TEMP="$fixture" \
+  SECRETS_JSON='{"DEV_ENV_B64":"legacy"}' bash "$fixture/build-secrets.sh"
+grep -Fxq "app_env=$fixture/app.env" "$GITHUB_OUTPUT"
+if grep -Fq 'DEV_ENV_B64=' "$GITHUB_OUTPUT"; then
+  echo 'A flat environment secret was mounted as a build secret' >&2
+  exit 1
+fi
+
+for invalid in '{"build":{"app_env":"value"}}' '{"build":{"id\n../../bad":"value"}}' '{"build":{"id":42}}' '{"build":null}' '{"build":[]}'; do
+  : > "$GITHUB_OUTPUT"
+  if APP_ENV_FILE='' BUILD_TEMP="$fixture" SECRETS_JSON="$invalid" bash "$fixture/build-secrets.sh" 2>"$fixture/error"; then
+    echo 'The build secret input accepted an invalid entry' >&2
+    exit 1
+  fi
+  test ! -s "$GITHUB_OUTPUT"
+done
+
+echo 'Monorepo Dockerfile discovery, selector and BuildKit secret checks passed'

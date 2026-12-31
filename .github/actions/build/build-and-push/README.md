@@ -50,6 +50,23 @@ Pass build options through `params_json`. For builds that need credentials, pass
 | `github_token` | Token for registry auth. | No | `github.token` |
 | `env_name` | Override environment name | No | |
 
+### Mount individual build secrets
+
+Use the optional `build` section in `secrets_json` to map BuildKit secret IDs to secret values.
+
+```yaml
+with:
+  subaction: build-and-push
+  secrets_json: |
+    {
+      "build": {
+        "registry_token": ${{ toJSON(secrets.REGISTRY_TOKEN) }}
+      }
+    }
+```
+
+The Dockerfile can use `RUN --mount=type=secret,id=registry_token,required=true ...` to read the value from `/run/secrets/registry_token`. Secret values are written to temporary files outside the build context and removed during cleanup. The `app_env` ID remains reserved for the environment file from `secrets_json`.
+
 ## Outputs
 
 | Output | Description |

@@ -328,24 +328,51 @@ runs:
         env_file: ${{ steps.build_temp.outputs.directory }}/app.env
 
     # ========================================================================
-    # STEP 3.6: Compute BuildKit secret spec for docker/build-push-action
-    # ========================================================================
-    # When an env file exists, format the BuildKit secret specification as:
-    #   id=app_env,src=/absolute/path/to/.env
-    # This is consumed by docker/build-push-action via its `secrets:` input,
-    # enabling Dockerfile lines like:
-    #   RUN --mount=type=secret,id=app_env bash -c 'set -a;. /run/secrets/app_env; set +a; <build-cmd>'
-    # The secret is ephemeral and not persisted in image layers.
+    # STEP 3.6: Stage BuildKit secrets outside the build context.
     # ========================================================================
     - name: Compute build secrets spec
       id: secrets_spec
-      if: ${{ steps.prep_env.outputs.env_file != '' }}
+      if: steps.release.outputs.digest == ''
       shell: bash
       env:
         APP_ENV_FILE: ${{ steps.prep_env.outputs.env_file }}
+        SECRETS_JSON: ${{ inputs.secrets_json }}
+        BUILD_TEMP: ${{ steps.build_temp.outputs.directory }}
       run: |
         set -euo pipefail
-        printf 'spec=%s\n' "app_env=$APP_ENV_FILE" >> "$GITHUB_OUTPUT"
+        if [[ -z "$SECRETS_JSON" ]]; then
+          SECRETS_JSON='{}'
+        fi
+        if ! ids=$(jq -ser '
+          if length == 1 and (.[0] | type == "object") then .[0]
+          else error("expected one object") end |
+          (if has("build") then .build else {} end) |
+          if type == "object" then to_entries else error("expected a build object") end |
+          if all(.[]; (.key | test("\\A[A-Za-z0-9_][A-Za-z0-9_.-]*\\z") and . != "app_env") and (.value | type == "string" and length > 0))
+          then map(.key) | join("\n")
+          else error("invalid secret entry") end
+        ' <<< "$SECRETS_JSON" 2>/dev/null); then
+          echo '::error::secrets_json.build must map valid BuildKit IDs to nonempty strings. app_env is reserved.' >&2
+          exit 1
+        fi
+
+        umask 077
+        secret_dir="$BUILD_TEMP/build-secrets"
+        mkdir -p "$secret_dir"
+        {
+          echo 'spec<<BUILD_SECRET_FILES'
+          if [[ -n "$APP_ENV_FILE" ]]; then
+            printf 'app_env=%s\n' "$APP_ENV_FILE"
+          fi
+          if [[ -n "$ids" ]]; then
+            while IFS= read -r id; do
+              secret_file="$secret_dir/$id"
+              jq -j --arg id "$id" '.build[$id]' <<< "$SECRETS_JSON" > "$secret_file"
+              printf '%s=%s\n' "$id" "$secret_file"
+            done <<< "$ids"
+          fi
+          echo BUILD_SECRET_FILES
+        } >> "$GITHUB_OUTPUT"
 
     # ========================================================================
     # STEP 4: Build and push Docker image
