@@ -96,34 +96,6 @@ cleanup_stale_quadlet_traefik() {
   fi
 }
 
-# Validate TRAEFIK_MODE against Podman version and clean up stale files if needed
-# This ensures that even if TRAEFIK_MODE=quadlet was requested, we fall back to
-# container mode on old Podman versions that don't support Quadlet properly.
-if [ "$TRAEFIK_MODE" = "quadlet" ]; then
-  if ! podman_supports_quadlet; then
-    echo "::warning::TRAEFIK_MODE=quadlet requested but Podman does not support Quadlet (< 4.4); falling back to container mode."
-    TRAEFIK_MODE="container"
-  fi
-fi
-
-# When using container mode, clean up any stale Quadlet files that might conflict
-if [ "$TRAEFIK_MODE" = "container" ]; then
-  _has_stale_socket_files=false
-  if [ -f "$HOME/.config/systemd/user/http.socket" ] || \
-     [ -f "$HOME/.config/systemd/user/https.socket" ]; then
-    _has_stale_socket_files=true
-  fi
-  if $_has_stale_socket_files; then
-    echo "::notice::TRAEFIK_MODE=container but stale socket files exist; cleaning up to prevent conflicts..."
-    cleanup_stale_quadlet_traefik
-  fi
-fi
-
-# Track whether the ping endpoint responds so we can reconcile when legacy
-# deployments reused without the ping flag enabled still return HTTP 404.
-PING_REACHABILITY="unknown"
-PING_RESTART_ATTEMPTED="false"
-
 dump_traefik_logs() {
   if command -v podman >/dev/null 2>&1; then
     echo "🔎 podman ps --filter name=traefik"
@@ -167,17 +139,14 @@ check_local_reachability() {
   # - Dashboard/API on http://127.0.0.1:8080 if published locally
   if command -v curl >/dev/null 2>&1; then
     if [ "${TRAEFIK_PING_ENABLED:-true}" = "true" ]; then
-      PING_REACHABILITY="fail"
       # Use -sS (not -f) and ignore curl's exit code so that HTTP 4xx responses
       # still produce a valid status code (e.g. 404) without appending extra
       # digits like "404000". Any 2xx-4xx result is treated as reachable.
       code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time "${PROBE_TIMEOUT:-6}" "http://127.0.0.1/ping" || true)
-      if [ "$code" -ge 200 ] && [ "$code" -lt 500 ]; then
+      if [[ "$code" =~ ^[234][0-9]{2}$ ]]; then
         notice "Traefik ping reachable on http://127.0.0.1/ping (HTTP $code)"
-        PING_REACHABILITY="ok"
       else
         notice "Traefik ping not reachable on http://127.0.0.1/ping (HTTP $code)"
-        PING_REACHABILITY="fail:$code"
       fi
     fi
 
@@ -228,96 +197,42 @@ reconcile_setup() {
   "$SETUP"
 }
 
-# Fast path
+# On routine deployments preserve the shared proxy whenever preflight succeeds.
 echo "================================================================"
 echo "🔍 Traefik preflight"
 echo "================================================================"
-if probe_preflight; then
-  echo "✅ Traefik preflight OK (listeners on 80/443)"
-  if [ "$TRAEFIK_MODE" != "quadlet" ]; then
-    # Container-managed path: reconcile configuration even when healthy;
-    # setup-traefik.sh performs a fast path when confighash matches and avoids
-    # unnecessary restarts.
-    if ! "$SETUP"; then
-      echo "::error::Traefik setup reconciliation failed; see logs above." >&2
-      dump_traefik_logs
-      exit 1
-    fi
-    # Verify again after potential reconciliation
-    if ! probe_preflight; then
-      echo "::error::Traefik preflight failed immediately after reconciliation." >&2
-      dump_traefik_logs
-      exit 1
-    fi
-  else
-    # Quadlet-managed path: assert that the quadlet units match our desired
-    # configuration by re-running install-quadlet-sockets.sh when available,
-    # then verifying listeners again.
-    if [ -x "$QUADLET_INSTALL" ]; then
-      echo "🛠 Reconciling Quadlet Traefik units via install-quadlet-sockets.sh ..."
-      if ! "$QUADLET_INSTALL"; then
-        echo "::error::Quadlet Traefik installation failed; see logs above." >&2
-        dump_traefik_logs
-        exit 1
-      fi
-      if ! probe_preflight; then
-        echo "::error::Traefik preflight failed immediately after Quadlet reconciliation." >&2
-        dump_traefik_logs
-        exit 1
-      fi
-    else
-      echo "::notice::TRAEFIK_MODE=quadlet but install-quadlet-sockets.sh not found; skipping Quadlet reconciliation and relying on existing units."
-    fi
-  fi
+if [[ "${TRAEFIK_FORCE_RESTART:-false}" != true && "${TRAEFIK_RESET_ACME:-false}" != true ]] &&
+   probe_preflight; then
+  echo "✅ Traefik preflight OK; reusing the existing ingress"
   check_local_reachability || true
-  if [ "${TRAEFIK_PING_ENABLED:-true}" = "true" ] && [[ "$PING_REACHABILITY" != ok ]]; then
-    if [ "$TRAEFIK_MODE" != "quadlet" ]; then
-      if [ "$PING_RESTART_ATTEMPTED" != "true" ]; then
-        notice "Traefik ping endpoint still missing; forcing one-time restart to apply ping settings."
-        PING_RESTART_ATTEMPTED="true"
-        if ! TRAEFIK_FORCE_RESTART=true "$SETUP"; then
-          echo "::error::Traefik forced restart failed; see logs above." >&2
-          dump_traefik_logs
-          exit 1
-        fi
-        if ! probe_preflight; then
-          echo "::error::Traefik preflight failed after forced restart." >&2
-          dump_traefik_logs
-          exit 1
-        fi
-        check_local_reachability || true
-      fi
-      if [[ "$PING_REACHABILITY" != ok ]]; then
-        echo "::error::Traefik ping endpoint remains unreachable after forced restart." >&2
-        dump_traefik_logs
-        exit 1
-      fi
-    else
-      # Quadlet mode: best-effort user-level restart of traefik.service if the
-      # ping endpoint remains unreachable after unit reconciliation.
-      if [ "$PING_RESTART_ATTEMPTED" != "true" ] && command -v systemctl >/dev/null 2>&1; then
-        notice "Traefik ping not reachable; attempting systemd --user restart of traefik.service (Quadlet mode)."
-        PING_RESTART_ATTEMPTED="true"
-        systemctl --user restart traefik.service >/dev/null 2>&1 || true
-        if ! probe_preflight; then
-          echo "::error::Traefik preflight failed after Quadlet service restart." >&2
-          dump_traefik_logs
-          exit 1
-        fi
-        check_local_reachability || true
-      fi
-      if [[ "$PING_REACHABILITY" != ok ]]; then
-        echo "::error::Traefik ping endpoint remains unreachable after Quadlet reconciliation/restart." >&2
-        dump_traefik_logs
-        exit 1
-      fi
-    fi
-  fi
   check_ip_reachability || true
   exit 0
 fi
 
-# Slow path: reconcile then verify (container-managed and Quadlet Traefik)
+# Only bootstrap, repair, or explicitly requested maintenance can replace Traefik.
+# Validate TRAEFIK_MODE against Podman version and clean up stale files if needed
+# This ensures that even if TRAEFIK_MODE=quadlet was requested, we fall back to
+# container mode on old Podman versions that don't support Quadlet properly.
+if [ "$TRAEFIK_MODE" = "quadlet" ]; then
+  if ! podman_supports_quadlet; then
+    echo "::warning::TRAEFIK_MODE=quadlet requested but Podman does not support Quadlet (< 4.4); falling back to container mode."
+    TRAEFIK_MODE="container"
+  fi
+fi
+
+# When using container mode, clean up any stale Quadlet files that might conflict
+if [ "$TRAEFIK_MODE" = "container" ]; then
+  _has_stale_socket_files=false
+  if [ -f "$HOME/.config/systemd/user/http.socket" ] || \
+     [ -f "$HOME/.config/systemd/user/https.socket" ]; then
+    _has_stale_socket_files=true
+  fi
+  if $_has_stale_socket_files; then
+    echo "::notice::TRAEFIK_MODE=container but stale socket files exist; cleaning up to prevent conflicts..."
+    cleanup_stale_quadlet_traefik
+  fi
+fi
+
 if [ "$TRAEFIK_MODE" != "quadlet" ]; then
   reconcile_setup
 else

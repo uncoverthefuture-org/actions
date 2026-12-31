@@ -12,6 +12,7 @@ domain=pr80.example.test
 listener=18080
 runtime_prefix=uncover-runtime
 health_worker=''
+podman_service=''
 cleanup() {
   if [[ -n "$health_worker" ]]; then
     kill "$health_worker" 2>/dev/null || true
@@ -20,6 +21,10 @@ cleanup() {
   podman ps -a --format '{{.Names}}' |
     awk '/^uncover-runtime-/ || $0 == "traefik"' |
     while IFS= read -r name; do podman rm -f "$name" >/dev/null 2>&1 || true; done
+  if [[ -n "$podman_service" ]]; then
+    kill "$podman_service" 2>/dev/null || true
+    wait "$podman_service" 2>/dev/null || true
+  fi
   podman network rm "$network" >/dev/null 2>&1 || true
   chmod -R u+w "$work"
   rm -rf -- "$work"
@@ -34,7 +39,7 @@ fi
 trap cleanup EXIT
 
 mkdir -p "$work/dynamic" "$work/environment" "$work/bin"
-# The Podman socket is already managed by the disposable test environment.
+# The fixture starts the Podman socket directly instead of using systemd.
 cat > "$work/bin/sudo" <<'MOCK'
 #!/usr/bin/env bash
 [[ "$*" == 'systemctl enable --now podman.socket' ]]
@@ -44,21 +49,32 @@ export PATH="$work/bin:$PATH"
 
 podman network create "$network" >/dev/null
 podman run -d --name "$runtime_prefix-registry" --network host -e REGISTRY_HTTP_ADDR="$registry" docker.io/library/registry:2 >/dev/null
+podman system service --time 0 "unix://$work/podman.sock" &
+podman_service=$!
+for ((attempt=0; attempt<50; attempt++)); do
+  [[ ! -S "$work/podman.sock" ]] || break
+  sleep 0.1
+done
+test -S "$work/podman.sock"
 podman run -d --name traefik --network "$network" -p "127.0.0.1:$listener:80" \
+  --security-opt label=disable -v "$work/podman.sock:/var/run/docker.sock:ro" \
   -v "$work/dynamic:/etc/traefik/dynamic:ro" docker.io/library/traefik:v3.6 \
-  --entrypoints.web.address=:80 --providers.file.directory=/etc/traefik/dynamic >/dev/null
+  --entrypoints.web.address=:80 --providers.file.directory=/etc/traefik/dynamic \
+  --providers.docker=true --providers.docker.exposedbydefault=false >/dev/null
 
 publish() {
-  local release="$1" version="$2" context
+  local release="$1" version="$2" context startup_delay=0
   context="$work/build-$release"
   mkdir -p "$context/site"
   printf 'live' > "$context/site/live"
   if [[ "$release" != blocked ]]; then printf '%s' "$release" > "$context/site/ready"; fi
-  cat > "$context/Containerfile" <<'CONTAINER'
+  if [[ "$release" == green ]]; then startup_delay=5; fi
+  cat > "$context/Containerfile" <<CONTAINER
 FROM docker.io/library/python:3.13-alpine
 COPY site/ /srv/
+STOPSIGNAL SIGINT
 HEALTHCHECK --interval=1s --timeout=2s CMD wget -q -O- http://127.0.0.1:8080/live
-CMD ["python", "-m", "http.server", "8080", "--directory", "/srv"]
+CMD ["sh", "-c", "sleep $startup_delay; exec python -m http.server 8080 --directory /srv"]
 CONTAINER
   podman build --format docker -q -t "$runtime_prefix:$release" "$context" >&2 || return
   podman push --quiet --tls-verify=false --format v2s2 --digestfile "$work/$release.digest" \
@@ -104,7 +120,7 @@ if [[ ! -d /run/systemd/system ]]; then
   (
     while true; do
       while IFS= read -r name; do
-        [[ "$name" == "$runtime_prefix-app-"* ]] || continue
+        [[ "$name" == "$runtime_prefix-app-"* || "$name" == "$runtime_prefix-default-"* ]] || continue
         podman healthcheck run "$name" </dev/null >/dev/null 2>&1 || true
       done < <(podman ps --format '{{.Names}}')
       sleep 1
@@ -134,6 +150,62 @@ deploy v1.2.4 "$green_digest" || { cat "$work/deploy.log" >&2; exit 1; }
 green=$(current_release)
 test "$(public_body)" = green
 grep -Eq '^previous_image_digest=sha256:[a-f0-9]{64}$' "$UACTIONS_ROLLOUT_FILE"
+
+# The normal path adopts an existing Docker-provider route. Requests must
+# keep reaching either the original container or its healthy replacement.
+(
+  export RELEASE_ROOT="$work/default" APP_SLUG="$runtime_prefix-default"
+  export RELEASE_SNAPSHOTS=false DEPLOYMENT_STRATEGY=recreate
+  domain=default.example.test
+  export DOMAIN_INPUT="$domain" ROUTER_NAME=default-update
+  legacy="$APP_SLUG-$ENV_NAME"
+  podman run -d --name "$legacy" --network "$network" --no-healthcheck \
+    --label traefik.enable=true \
+    --label "traefik.http.routers.default-update.rule=Host(\`$domain\`)" \
+    --label traefik.http.routers.default-update.entrypoints=web \
+    --label traefik.http.services.default-update.loadbalancer.server.port=8080 \
+    "$registry/fixture/app@$blue_digest" >/dev/null
+  for ((attempt=0; attempt<50; attempt++)); do
+    [[ "$(public_body 2>/dev/null || true)" != blue ]] || break
+    sleep 0.2
+  done
+  if [[ "$(public_body)" != blue ]]; then podman logs traefik >&2; exit 1; fi
+
+  update_without_interruptions() {
+    local tag="$1" digest="$2" old_body="$3" new_body="$4" update_pid response
+    local saw_old=false samples=0
+    deploy "$tag" "$digest" &
+    update_pid=$!
+    while kill -0 "$update_pid" 2>/dev/null; do
+      response=$(public_body) || { cat "$work/deploy.log" >&2; return 1; }
+      case "$response" in
+        "$old_body") saw_old=true ;;
+        "$new_body") ;;
+        *) echo "Unexpected response during update: $response" >&2; return 1 ;;
+      esac
+      samples=$((samples + 1))
+      sleep 0.2
+    done
+    wait "$update_pid" || { cat "$work/deploy.log" >&2; return 1; }
+    test "$saw_old" = true
+    test "$(public_body)" = "$new_body"
+    printf 'All %s requests succeeded with release_snapshots=%s\n' "$samples" "$RELEASE_SNAPSHOTS"
+  }
+  unset DEPLOYMENT_STRATEGY
+  update_without_interruptions v1.2.4 "$green_digest" blue green
+  if podman container exists "$legacy"; then echo "Legacy container was not retired" >&2; exit 1; fi
+
+  export RELEASE_SNAPSHOTS=true DEPLOYMENT_STRATEGY=recreate
+  update_without_interruptions v1.2.3 "$blue_digest" green blue
+  test -f "$RELEASE_ROOT/releases/$(current_release)/image.tar"
+
+  if deploy v1.2.5 "$blocked_digest"; then
+    echo 'Unready candidate was accepted by the normal deployment' >&2
+    exit 1
+  fi
+  test "$(public_body)" = blue
+)
+echo 'Normal deployment kept the original route online until its replacement was ready'
 
 # Continuously request the active service while the candidate's readiness fails.
 route="$TRAEFIK_DYNAMIC_DIR/uactions-$router.yaml"

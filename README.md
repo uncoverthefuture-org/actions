@@ -62,6 +62,14 @@ main or master.
 See [Release Checkpoint](.github/actions/app/release-checkpoint/README.md) for
 inputs, tag verification, migration details, and workflow examples.
 
+## Publish a draft release
+
+After `build-and-push` succeeds, use `subaction: publish-release` with the
+draft's numeric `release_id` and `version`, and the build's `source_revision`
+and digest-pinned `image_ref` in `params_json`. The action checks that the
+image came from the draft's target commit, records its digest for deployment,
+and publishes the release and tag. The job needs `contents: write`.
+
 ## Installation
 
 ### macOS (Recommended - via Homebrew)

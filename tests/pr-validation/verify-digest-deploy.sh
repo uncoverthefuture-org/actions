@@ -30,6 +30,7 @@ case "$1 ${2:-}" in
     fi ;;
   'image inspect') printf '%s\n' "$IMAGE_ID" ;;
   'container exists') exit 1 ;;
+  'network exists') : ;;
   'ps --filter') : ;;
   'info ') : ;;
   '--version ') printf 'podman version 5.0.0\n' ;;
@@ -111,3 +112,23 @@ test "$(cat "$PODMAN_LOG")" = "pull $expected"
 test ! -e "$UACTIONS_ROLLOUT_FILE"
 
 echo 'Digest deployment, rollout outputs, and legacy tags passed'
+
+# Standalone Traefik on older hosts can still deploy via recreate when its
+# file provider is unavailable, with strategy and snapshots left at defaults.
+TRAEFIK_ENABLED=true DOMAIN_INPUT=example.com run_deploy
+grep -Fq 'Overlapping containers are unavailable; using the existing recreate deployment' "$fixture/deploy.log"
+
+# An app with a committed file route must keep its current container if the
+# shared proxy loses file-routing support after a successful rollout.
+release_root="$fixture/routed"
+mkdir -p "$release_root/releases/active"
+printf '%s\n' '{"current":"active"}' > "$release_root/state.json"
+printf '%s\n' '{"strategy":"blue-green"}' > "$release_root/releases/active/release.json"
+: > "$PODMAN_LOG"
+if TRAEFIK_ENABLED=true DOMAIN_INPUT=example.com RELEASE_ROOT="$release_root" \
+  bash "$deploy" > "$fixture/deploy.log" 2>&1; then
+  echo 'A routed app was allowed to fall back to recreate' >&2
+  exit 1
+fi
+grep -Fq 'The active release requires Traefik file routing' "$fixture/deploy.log"
+test ! -s "$PODMAN_LOG"

@@ -14,9 +14,13 @@ case "$1 $2" in
   'inspect traefik')
     [[ "${MOCK_NO_PROXY:-false}" != true ]] || exit 1
     jq -n --arg dynamic "$TRAEFIK_DYNAMIC_DIR" '[{State:{Running:true},Mounts:[{Source:$dynamic,Destination:"/etc/traefik/dynamic"}],NetworkSettings:{Ports:{"80/tcp":[{HostPort:"18080"}]},Networks:{"traefik-network":{}}}}]';;
+  'inspect legacy-app')
+    jq -n '[{Config:{Labels:{"traefik.enable":"true","traefik.http.routers.bg-router.rule":"Host(\"example.com\")"}}}]';;
   'image inspect')
     if [[ "$*" == *Healthcheck* ]]; then
       if [[ "${MOCK_NO_HEALTH:-false}" == true ]]; then echo null; else echo '{"Test":["CMD","true"]}'; fi
+    elif [[ "${@: -1}" == sha256:* ]]; then
+      printf '%s\n' "${@: -1}"
     else
       printf '%064d\n' "${MOCK_IMAGE:-1}"
     fi;;
@@ -57,6 +61,7 @@ case "$1 $2" in
     for arg in "$@"; do [[ "$previous" != --name ]] || name="$arg"; previous="$arg"; done
     printf '%s' "${@: -1}" > "$MOCK_ROOT/$name";;
   'stop --time') touch "$MOCK_ROOT/${@: -1}.stopped";;
+  'rm legacy-app') rm -f "$MOCK_ROOT/$2";;
   'rm --force') rm -f "$MOCK_ROOT/${@: -1}";;
   *) echo "unexpected podman call: $*" >&2; exit 1;;
 esac
@@ -209,6 +214,11 @@ if [[ -z "$headers" ]]; then
 fi
 if [[ "$url" == http:* && "$url" != *:18080/* ]]; then exit 1; fi
 route="$TRAEFIK_DYNAMIC_DIR/uactions-bg-router.yaml"
+if [[ ! -f "$route" && -f "$MOCK_ROOT/legacy-app" ]]; then
+  printf 'HTTP/1.1 200 OK\r\n' > "$headers"
+  printf 200
+  exit 0
+fi
 name=$(jq -r '.http.services["bg-router"].loadBalancer.servers[0].url' "$route")
 name=${name#http://}; name=${name%:*}
 printf 'route %s\n' "$name" >> "$MOCK_ROOT/calls"
@@ -314,5 +324,88 @@ unset MOCK_ARCHIVE_CONVERT UACTIONS_ROLLOUT_FILE
 if env DEPLOYMENT_STRATEGY=canary RELEASE_SNAPSHOTS=false ROLLBACK_VERSION='' GITHUB_OUTPUT="$TMP_DIR/options-output" bash "$TMP_DIR/options.sh"; then echo 'unsupported strategy accepted' >&2; exit 1; fi
 env DEPLOYMENT_STRATEGY=blue-green RELEASE_SNAPSHOTS=false ROLLBACK_VERSION='' GITHUB_OUTPUT="$TMP_DIR/options-output" bash "$TMP_DIR/options.sh"
 grep -Fxq enabled=true "$TMP_DIR/options-output"
+
+# Normal deployment uses HTTP readiness even for images without HEALTHCHECK.
+export TRAEFIK_DYNAMIC_DIR="$TMP_DIR/default-dynamic" TRAEFIK_ENABLE_ACME=false
+mkdir "$TRAEFIK_DYNAMIC_DIR"
+export DEFAULT_ROUTED_UPDATE=true MOCK_IMAGE=5 MOCK_NO_HEALTH=true MOCK_ROUTE_FAIL=true
+export HOME="$TMP_DIR/home" APP_SLUG=legacy ENV_NAME=app
+unit_dir="$HOME/.config/containers/systemd"
+mkdir -p "$unit_dir"
+touch "$unit_dir/legacy-app.container"
+cat > "$TMP_DIR/bin/systemctl" <<'SYSTEMCTL'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >> "$MOCK_ROOT/calls"
+if [[ "$2" == show ]]; then echo loaded; fi
+SYSTEMCTL
+chmod +x "$TMP_DIR/bin/systemctl"
+printf -v legacy_image 'sha256:%064d' 3
+printf -v new_image 'sha256:%064d' 5
+printf '%s' "$legacy_image" > "$MOCK_ROOT/legacy-app"
+touch "$MOCK_ROOT/image-${new_image#sha256:}"
+default_root="$TMP_DIR/default"
+default_deploy() {
+  release_deploy "$default_root" "$ENV_FILE" podman run -d --name legacy-app --env-file "$ENV_FILE" \
+    --network traefik-network --label 'traefik.http.routers.bg-router.rule=Host("example.com")' image:next
+}
+if default_deploy; then echo 'failed default promotion accepted' >&2; exit 1; fi
+test ! -f "$default_root/state.json"
+test -f "$MOCK_ROOT/legacy-app"
+test ! -f "$MOCK_ROOT/legacy-app.stopped"
+test -f "$unit_dir/legacy-app.container"
+test ! -f "$TRAEFIK_DYNAMIC_DIR/uactions-bg-router.yaml"
+
+unset MOCK_ROUTE_FAIL
+: > "$MOCK_ROOT/calls"
+default_deploy
+active=$(jq -r .current "$default_root/state.json")
+active_dir="$default_root/releases/$active"
+test ! -f "$active_dir/image.tar"
+test ! -f "$MOCK_ROOT/legacy-app"
+test -f "$unit_dir/legacy-app.container.retired"
+test ! -f "$unit_dir/legacy-app.container"
+jq -e '.http.routers["bg-router"].priority == 10000' "$active_dir/route.json" >/dev/null
+awk '/^candidate / { ready=NR } /^route / { if (!promoted) promoted=NR } /systemctl --user stop legacy-app.service/ { stopped=NR }
+     END { exit !(ready && promoted > ready && stopped > promoted) }' "$MOCK_ROOT/calls"
+
+# The next normal update uses the committed route directly and retires only its
+# prior backend after the new route has been verified.
+export MOCK_IMAGE=6
+printf -v next_image 'sha256:%064d' 6
+touch "$MOCK_ROOT/image-${next_image#sha256:}"
+prior_name=$(jq -r .container "$active_dir/release.json")
+default_deploy
+test "$(jq -r .previous "$default_root/state.json")" = "$active"
+test -f "$MOCK_ROOT/$prior_name.stopped"
+# Enabling snapshots on the next routed update keeps the current route and
+# records an offline archive for the newly activated version.
+unset MOCK_NO_HEALTH
+ARCHIVE_ROUTED_RELEASE=true default_deploy
+snapshot_id=$(jq -r .current "$default_root/state.json")
+test -f "$default_root/releases/$snapshot_id/image.tar"
+
+# Migrate an app that already has recreate snapshots, then roll back to
+# the archived pre-migration version through the same traffic handoff.
+export TRAEFIK_DYNAMIC_DIR="$TMP_DIR/migrate-dynamic"
+mkdir "$TRAEFIK_DYNAMIC_DIR"
+migration_root="$TMP_DIR/migrate"
+migration_deploy() {
+  release_deploy "$migration_root" "$ENV_FILE" podman run -d --name legacy-app --env-file "$ENV_FILE" \
+    --network traefik-network --label 'traefik.http.routers.bg-router.rule=Host("example.com")' \
+    --label traefik.http.services.bg-router.loadbalancer.server.port=3000 "image:$1"
+}
+MOCK_IMAGE=3 DEFAULT_ROUTED_UPDATE=false DEPLOYMENT_STRATEGY=recreate migration_deploy before-migration
+before_id=$(jq -r .current "$migration_root/state.json")
+MOCK_IMAGE=4 ARCHIVE_ROUTED_RELEASE=true migration_deploy after-migration
+after_id=$(jq -r .current "$migration_root/state.json")
+test "$(jq -r .previous "$migration_root/state.json")" = "$before_id"
+test -f "$migration_root/releases/$after_id/image.tar"
+test -f "$MOCK_ROOT/legacy-app.stopped"
+archived_image=$(jq -r .image "$migration_root/releases/$before_id/release.json")
+rm -f "$MOCK_ROOT/image-${archived_image#sha256:}"
+release_rollback "$migration_root" previous
+rebuilt=$(jq -r .current "$migration_root/state.json")
+jq -e '.strategy == "blue-green" and .tag == "before-migration"' "$migration_root/releases/$rebuilt/release.json" >/dev/null
+test "$(jq -r .image "$migration_root/releases/$rebuilt/release.json")" = "$archived_image"
 unset DEPLOYMENT_STRATEGY
 echo 'Release snapshot, rollback, failed promotion recovery, lock and integrity and blue-green checks passed'

@@ -18,6 +18,7 @@
 #
 # SUPPORTED SUBACTIONS:
 # - build-and-push: Build and push Docker image to registry
+# - publish-release: Record a built image and publish a draft GitHub release
 #
 # REFERENCE: See docs/ARCHITECTURE.md for dispatcher pattern explanation
 # ============================================================================
@@ -35,7 +36,7 @@ inputs:
   # ROUTING
   # ========================================================================
   subaction:
-    description: "Subaction to route to. Required. Currently only: build-and-push"
+    description: "Subaction to route to. Required: build-and-push or publish-release."
     required: true
   params_json:
     description: "JSON blob of parameters to pass to the selected subaction. Optional. Example: {\"image_name\": \"myorg/myapp\"}"
@@ -102,13 +103,14 @@ runs:
       with:
         params_json: ${{ inputs.params_json }}
     - name: Validate build subaction
-      run: |
-        set -euo pipefail
-        SA='${{ inputs.subaction }}'
-        case "$SA" in build-and-push) :;; *) echo "::error::Unsupported build subaction '$SA'"; echo "Error: unsupported build subaction '$SA'" >&2; exit 1;; esac
+      if: ${{ inputs.subaction != 'build-and-push' && inputs.subaction != 'publish-release' }}
       shell: bash
+      run: |
+        echo '::error::Unsupported build subaction'
+        exit 1
 
     - name: Determine environment context
+      if: ${{ inputs.subaction == 'build-and-push' }}
       id: environment
       uses: ./.github/actions/common/determine-env-context
       with:
@@ -119,6 +121,7 @@ runs:
         environment_script: ${{ inputs.environment_script != '' && inputs.environment_script || fromJSON(steps.pjson.outputs.json).environment_script }}
 
     - name: Ensure runner has disk space
+      if: ${{ inputs.subaction == 'build-and-push' }}
       uses: ./.github/actions/common/cleanup-runner
       with:
         min_free_gb: '5'
@@ -139,3 +142,12 @@ runs:
         source_ref: ${{ inputs.source_ref != '' && inputs.source_ref || fromJSON(steps.pjson.outputs.json).source_ref }}
         version: ${{ inputs.version != '' && inputs.version || fromJSON(steps.pjson.outputs.json).version }}
         secrets_json: ${{ inputs.secrets_json }}
+
+    - name: publish-release
+      if: ${{ inputs.subaction == 'publish-release' }}
+      uses: ./.github/actions/build/publish-release
+      with:
+        release_id: ${{ fromJSON(steps.pjson.outputs.json).release_id }}
+        version: ${{ fromJSON(steps.pjson.outputs.json).version }}
+        source_revision: ${{ fromJSON(steps.pjson.outputs.json).source_revision }}
+        image_ref: ${{ fromJSON(steps.pjson.outputs.json).image_ref }}
