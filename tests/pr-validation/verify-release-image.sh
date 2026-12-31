@@ -86,8 +86,8 @@ extract_step() {
 
 ssh_action="$root/.github/actions/app/ssh-container-deploy/action.yml"
 build_action="$root/.github/actions/build/build-and-push/action.yml"
-record_action="$root/.github/actions/build/record-release-image"
-extract_step "$record_action/action.yml" 'Record release image digest' "$fixture/record-image.sh"
+record_action="$root/.github/actions/build/register-release-image"
+extract_step "$record_action/action.yml" 'Register release image digest' "$fixture/record-image.sh"
 record_image=ghcr.io/team/recorded
 export VERSION="$version" SOURCE_REVISION="$RELEASE_SHA"
 export GITHUB_ACTION_PATH="$record_action" IMAGE_REF="$record_image@$FIRST_DIGEST"

@@ -1,5 +1,5 @@
 {
-  "build": ["build-and-push", "record-release-image"],
+  "build": ["build-and-push", "register-release-image"],
   "podman": [
     "remote-podman-exec",
     "podman-login-pull",
