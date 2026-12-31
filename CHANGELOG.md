@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.16.0](https://github.com/uncoverthefuture-org/actions/compare/v1.15.1...v1.16.0) (2026-12-31)
+
+
+### Features
+
+* support monorepo container deployments ([a173338](https://github.com/uncoverthefuture-org/actions/commit/a173338a192ae8ddfc9253f6f734d5ca2afb0d4b))
+* support monorepo container deployments ([06cb8e0](https://github.com/uncoverthefuture-org/actions/commit/06cb8e0b948b2a5c92e880ef15ff2fba6d59b5f7))
+
 ## [1.15.1](https://github.com/uncoverthefuture-org/actions/compare/v1.15.0...v1.15.1) (2026-12-31)
 
 
