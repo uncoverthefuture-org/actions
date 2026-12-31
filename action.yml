@@ -207,7 +207,7 @@ runs:
         set -euo pipefail
         source_dir="$GITHUB_ACTION_PATH/.github/actions"
         dest=".github/actions"
-        if [[ "$SUBACTION" == smoke-check || "$SUBACTION" == record-release-image || ! -d "$dest/common/route-category" ]]; then
+        if [[ "$SUBACTION" == smoke-check || "$SUBACTION" == register-release-image || ! -d "$dest/common/route-category" ]]; then
           mkdir -p "$dest"
           if [[ ! "$source_dir" -ef "$dest" ]]; then
             cp -a "$source_dir/." "$dest/"
