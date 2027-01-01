@@ -65,6 +65,10 @@ inputs:
   build_args:
     description: 'Public Docker build arguments as newline-separated NAME=value entries.'
     required: false
+  docker_media_types:
+    description: 'Publish a Docker v2 image manifest for runtimes that only support health checks on Docker images.'
+    required: false
+    default: 'false'
   release_image:
     description: 'Save the digest on the published GitHub release. When omitted, use UNCOVER_RELEASE_IMAGES.'
     required: false
@@ -403,6 +407,8 @@ runs:
         file: ${{ steps.paths.outputs.dockerfile }}
         build-args: ${{ inputs.build_args }}
         push: true
+        outputs: ${{ inputs.docker_media_types == 'true' && 'type=image,oci-mediatypes=false' || '' }}
+        provenance: ${{ inputs.docker_media_types == 'true' && 'false' || '' }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
         secret-files: ${{ steps.secrets_spec.outputs.spec }}

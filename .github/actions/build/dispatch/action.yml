@@ -151,6 +151,7 @@ runs:
         build_context: ${{ inputs.build_context || fromJSON(steps.pjson.outputs.json).build_context }}
         dockerfile: ${{ inputs.dockerfile || fromJSON(steps.pjson.outputs.json).dockerfile }}
         build_args: ${{ inputs.build_args || fromJSON(steps.pjson.outputs.json).build_args }}
+        docker_media_types: ${{ format('{0}', fromJSON(steps.pjson.outputs.json).docker_media_types) }}
         image_name: ${{ inputs.image_name != '' && inputs.image_name || fromJSON(steps.pjson.outputs.json).image_name }}
         github_token: ${{ inputs.github_token != '' && inputs.github_token || fromJSON(steps.pjson.outputs.json).github_token }}
         registry: ${{ inputs.registry != '' && inputs.registry || fromJSON(steps.pjson.outputs.json).registry || 'ghcr.io' }}
